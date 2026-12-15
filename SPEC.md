@@ -26,11 +26,27 @@ Ein Wizard mit drei Schritten. Jeder Schritt stellt eine Frage und hat genau ein
 - Die Hauptaktion steht immer unten rechts und sagt, was passiert („4 Varianten erstellen“), auf Wunsch des Hosts mit Kosten.
 - Während ein Bild entsteht, steht die Kulisse schon da. Angezeigt wird der echte Arbeitsschritt, kein erfundener Prozentwert.
 - Erreichte Schritte sind anklickbar. Nach dem Neuladen geht es an derselben Stelle weiter, laufende Bilder inklusive.
+- Ein neues Foto beginnt einen neuen Durchlauf, sobald es zum alten schon Bilder gibt.
 - Fehlgeschlagene Bilder werden einzeln wiederholt.
 - Fertige Bilder lassen sich zuschneiden (Button auf jeder Kachel und in der Großansicht): sieben Formate, Ausschnitt per Ziehen, Mausrad, Pinch oder Regler.
   Liegt der Rahmen im Bild, wird ohne Modell zugeschnitten und ist das kostenlos. Ragt er hinaus, schreibt das Modell nur die fehlenden Ränder fort
   (gleiche Wand, gleiche Fläche, gleiches Licht, keine neuen Gegenstände); der originale Bildteil kommt mit weichem Übergang darüber und bleibt
   außerhalb davon unverändert. Das Ergebnis erscheint als eigene Kachel, das Ausgangsbild bleibt erhalten.
+
+### Seitenleiste
+
+Jeder Durchlauf steht in der Seitenleiste mit Bild, Titel und dem nächsten Schritt („Vorschlag ansehen“).
+
+| Abschnitt | Inhalt |
+|---|---|
+| Oben | Was auf den Nutzer wartet, zuletzt geändertes zuerst |
+| Im Fuß: In Arbeit, eingeklappt | Es entstehen gerade Bilder. Danach geht der Durchlauf mit Punkt markiert wieder nach oben |
+| Im Fuß: Archiv, eingeklappt | Vom Nutzer abgelegt. Wer dort neue Bilder erstellt, holt den Durchlauf zurück |
+
+- Der Fuß bleibt immer sichtbar, nur die Liste darüber scrollt. Es ist höchstens einer der beiden Abschnitte offen.
+- Mehrere Durchläufe können gleichzeitig Bilder erstellen.
+- Leere Durchläufe erscheinen nicht und werden nicht gespeichert.
+- Unter 900 px Breite des Studios liegt die Seitenleiste in einer Schublade.
 
 ## 3. Qualität
 
@@ -87,7 +103,7 @@ Direkt über die Gemini API, ohne Zwischenhändler und dessen Aufladegebühr.
 
 ## 5. Einbettung
 
-Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (14 KB gepackt) und `image-studio/server`. Verwendung siehe [README](README.md).
+Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (18 KB gepackt) und `image-studio/server`. Verwendung siehe [README](README.md).
 
 - Die Komponente rendert in einen Shadow Root. Host-CSS wirkt nicht hinein, nur Theme-Variablen und die Schrift.
 - `onSelect` bekommt alle ausgewählten Bilder auf einmal. Der Host kopiert sie in seinen eigenen Speicher.
@@ -103,6 +119,8 @@ Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (14 KB gepackt) und `ima
 | POST, PUT | `/uploads`, `/uploads/:id` | Foto hochladen |
 | POST | `/jobs` | `proposal`, `refine`, `variants` oder `crop` starten |
 | GET | `/jobs/:id` | Stand aller Bilder eines Auftrags |
+| GET | `/sessions?product=&archived=1&after=` | Durchläufe, 50 pro Seite. Nur mit Datenbank |
+| PUT | `/sessions/:id` | Durchlauf speichern. Nur mit Datenbank |
 | GET | `/assets/:id?w=480` | Bild, optional als leichte WebP-Vorschau (480 oder 1200 px) |
 
 - `authorize` ist Pflicht. Jeder Zugriff ist auf den Mandanten beschränkt.
@@ -110,6 +128,9 @@ Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (14 KB gepackt) und `ima
 - Kosten werden vor jedem Modellaufruf vom Tagesbudget abgezogen (Standard 5 $). Die Sperre gilt pro Serverprozess, bei mehreren Instanzen
   ist das Budget daher nur ungefähr.
 - Uploads: JPEG, PNG, WebP bis 25 MB, am Inhalt geprüft. Metadaten inkl. GPS gehen nicht an Google.
+- Durchläufe: `database` nach `StudioDatabase`, fertig dabei ist `postgresDatabase`. Ohne liegen sie im `localStorage`, getrennt nach Mandant.
+- Wird ein Bild fertig, trägt der Server es selbst in den Durchlauf ein. Was dabei verpasst wird, holt er beim nächsten Laden nach.
+- Ändern zwei Geräte denselben Durchlauf gleichzeitig, gilt die letzte Änderung. Abgeglichen wird, sobald der Tab wieder sichtbar ist.
 - Speicher: `r2Storage` (Bucket bleibt privat) oder `fileStorage` für die Entwicklung.
 
 ## 7. Kennzeichnung und Recht
@@ -126,6 +147,7 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 - Ränder ergänzen bei 16:9 zu 9:16 und bei angeschnittenem Produkt mit dem echten Modell prüfen. Der übrige Vorabtest ist bestanden, siehe [features/spec.md](features/spec.md)
 - Mehr Rohfotos testen, möglichst mit dem fertigen Handbild desselben Produkts
 - IPTC-Kennzeichnung und WebP für die fertigen Bilder
+- Durchläufe löschen. Bisher lassen sie sich nur archivieren
 - Automatisches Löschen per Lifecycle-Regel am Bucket, direkter Upload zu R2 ungetestet
 - Browsertests ins Repo, Test mit React 18 und strenger CSP
 
@@ -137,4 +159,5 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 | 15.12.2026 | Cloudflare R2 als Speicher, Gemini direkt statt OpenRouter |
 | 15.12.2026 | KI darf das Produkt neu zeichnen, weil die bisherigen Shopbilder so entstanden sind |
 | 15.12.2026 | Wizard statt Werkzeugoberfläche. Freisteller, KI-Szene und Maskeneditor sind entfallen, der alte Stand liegt in `~/gitp/image-studio-vor-wizard.tar.gz` |
-| 15.12.2026 | Magic Crop: Zuschneiden bleibt bei `POST /jobs` (Vertrag Version 3). Im Bild wird ohne Modell zugeschnitten; bei fehlender Fläche ergänzt das Modell nur den grauen Rand, der originale Bildteil kommt mit ~24 px Übergang darüber. Zusätzliche Formate (4:3, 3:2, 9:16) nur für `crop` |
+| 15.12.2026 | Magic Crop: Zuschneiden bleibt bei `POST /jobs` (Vertrag Version 4). Im Bild wird ohne Modell zugeschnitten; bei fehlender Fläche ergänzt das Modell nur den grauen Rand, der originale Bildteil kommt mit ~24 px Übergang darüber. Zusätzliche Formate (4:3, 3:2, 9:16) nur für `crop` |
+| 15.12.2026 | Seitenleiste nach dem Vorbild von T3 Code. Datenbank ist optional und kommt vom Host, das Paket bringt keinen Treiber mit |

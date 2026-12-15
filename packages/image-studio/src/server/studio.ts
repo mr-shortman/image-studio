@@ -8,21 +8,30 @@ import {
   LOCALES,
   PREVIEW_WIDTHS,
   TASKS,
+  applyJob,
+  failJob,
+  runningJobs,
   type ErrorCode,
   type ImagesJob,
   type ImagesRequest,
   type Look,
   type Review,
+  type Session,
+  type SessionPage,
+  type SessionState,
+  type Shot,
   type StudioConfig,
   type StudioResult,
   type UploadTicket,
   type Variant,
 } from "../contract/index.js";
 import { buildCanvas, composeExtended, cropBytes, planCrop, TRANSITION_TOLERANCE } from "./crop.js";
+import type { StudioDatabase } from "./database.js";
 import { StudioError } from "./errors.js";
 import { checkImage, forModel, preview } from "./images.js";
 import type { ImageModel } from "./model.js";
 import { buildExtendPrompt, buildPrompt, type ReviewExtension } from "./prompts.js";
+import { sessionSchema } from "./session-schema.js";
 import type { StudioStorage } from "./storage.js";
 
 export type StudioUser = { tenantId: string };
@@ -33,6 +42,8 @@ export type ImageStudioOptions = {
   looks: Look[];
   storage: StudioStorage;
   model: ImageModel;
+  /** Speichert die Durchläufe der Nutzer, z. B. `postgresDatabase`. Ohne bleiben sie im Browser des Nutzers. */
+  database?: StudioDatabase;
   /** Wer darf das Studio benutzen? null lehnt die Anfrage ab. */
   authorize: (request: Request) => Promise<StudioUser | null> | StudioUser | null;
   limits?: { maxVariants?: number; dailyBudgetUsd?: number; maxUploadBytes?: number };
@@ -48,6 +59,7 @@ export type ImageStudioHandler = { fetch: (request: Request) => Promise<Response
 const MAX_TEXT = 500;
 const JOB_TIMEOUT_MS = 5 * 60_000;
 const PARALLEL_IMAGES = 6;
+const SESSIONS_PER_PAGE = 50;
 
 const id = z.uuid();
 const uploadSchema = z.object({
@@ -71,6 +83,7 @@ const imagesSchema = z
     baseAssetId: id.optional(),
     texts: z.array(z.string().trim().max(MAX_TEXT)).min(1),
     crop: cropFrameSchema.optional(),
+    sessionId: id.optional(),
   })
   .refine((body) => body.task === "variants" || body.texts.length === 1, "Nur Varianten erzeugen mehrere Bilder")
   .refine((body) => body.task === "proposal" || body.baseAssetId, "Ausgangsbild fehlt")
@@ -87,13 +100,19 @@ const imagesSchema = z
 /** Was der Server je Bild zusätzlich zu den Wünschen merkt: Herkunft und vorhandenen Befund. */
 type ResultMeta = { origin: StudioResult["origin"]; review?: Review };
 
+const cursorSchema = z
+  .string()
+  .regex(/^\d{1,15}_/)
+  .transform((cursor) => ({ updatedAt: Number(cursor.split("_")[0]), id: cursor.slice(cursor.indexOf("_") + 1) }))
+  .pipe(z.object({ updatedAt: z.number(), id }));
+
 type StoredJob = { updatedAt: number; job: ImagesJob };
 
 export function createImageStudio(options: ImageStudioOptions): ImageStudioHandler {
   if (typeof options.authorize !== "function") {
     throw new Error("image-studio: 'authorize' fehlt. Ohne Zugriffsprüfung startet der Handler nicht.");
   }
-  const { storage, model } = options;
+  const { storage, model, database } = options;
   const basePath = options.basePath.replace(/\/+$/, "");
   const maxUploadBytes = options.limits?.maxUploadBytes ?? 25 * 1024 * 1024;
   const maxVariants = options.limits?.maxVariants ?? 8;
@@ -103,7 +122,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   const imageSlots = limiter(PARALLEL_IMAGES);
   const budgetLock = limiter(1);
 
-  const config: StudioConfig = {
+  const config: Omit<StudioConfig, "sessions"> = {
     contractVersion: CONTRACT_VERSION,
     looks: options.looks.map(({ setImage: _, ...look }) => look),
     limits: { maxVariants, maxUploadBytes, maxTextLength: MAX_TEXT },
@@ -199,7 +218,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 
   // ------------------------------------------------------------------- Bilder
 
-  async function startImages(tenant: string, request: Request): Promise<ImagesJob> {
+  async function startImages(tenant: string, tenantId: string, request: Request): Promise<ImagesJob> {
     const body: ImagesRequest = await parse(request, imagesSchema);
     const look = looks.get(body.lookId);
     if (!look || body.texts.length > maxVariants) throw new StudioError("invalid-request");
@@ -220,7 +239,9 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     const created = await storage.putIfAbsent(jobKey(tenant, job.id), toJson(stored), "application/json");
     if (!created) return loadJob(tenant, job.id);
 
-    const work = runImages(tenant, job, body, look).catch(report);
+    const work = runImages(tenant, job, body, look)
+      .then(() => recordJob(tenant, tenantId, body.sessionId, job.id))
+      .catch(report);
     options.waitUntil?.(work);
     return job;
   }
@@ -428,6 +449,72 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     }
   }
 
+  // --------------------------------------------------------------- Durchläufe
+
+  /** Trägt inzwischen fertige Bilder ein. So stimmt der Stand auch, wenn der Browser längst zu ist. */
+  async function withFinishedJobs(tenant: string, tenantId: string, session: Session): Promise<Session> {
+    const open = runningJobs(session.state);
+    if (!database || open.length === 0) return session;
+    let state = session.state;
+    for (const jobId of open) {
+      const job = await loadJob(tenant, jobId).catch((error: unknown) => {
+        if (error instanceof StudioError && error.code === "not-found") return null;
+        throw error;
+      });
+      state = job ? applyJob(state, job) : failJob(state, jobId, "not-found");
+    }
+    if (runningJobs(state).length === open.length) return { ...session, state };
+    const next = { ...session, state, updatedAt: Date.now() };
+    // Hat der Nutzer in der Zwischenzeit etwas geändert, gilt sein Stand
+    const saved = await database.saveSession(tenantId, next, { ifUpdatedAt: session.updatedAt });
+    return saved ? next : ((await database.getSession(tenantId, session.id)) ?? next);
+  }
+
+  async function recordJob(tenant: string, tenantId: string, sessionId: string | undefined, jobId: string) {
+    if (!sessionId) return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const session = await database?.getSession(tenantId, sessionId);
+      if (!session || !runningJobs(session.state).includes(jobId)) return;
+      await withFinishedJobs(tenant, tenantId, session);
+    }
+  }
+
+  async function listSessions(tenant: string, tenantId: string, query: URLSearchParams): Promise<SessionPage> {
+    const cursor = cursorSchema.optional().safeParse(query.get("after") ?? undefined);
+    if (!cursor.success) throw new StudioError("invalid-request");
+    const rows = await database!.listSessions({
+      tenantId,
+      productId: query.get("product"),
+      archived: query.get("archived") === "1",
+      limit: SESSIONS_PER_PAGE + 1,
+      ...(cursor.data ? { after: cursor.data } : {}),
+    });
+    const page = rows.slice(0, SESSIONS_PER_PAGE);
+    const last = page.at(-1);
+    return {
+      sessions: await Promise.all(page.map((session) => withFinishedJobs(tenant, tenantId, session))),
+      next: rows.length > page.length && last ? `${last.updatedAt}_${last.id}` : null,
+    };
+  }
+
+  async function saveSession(tenantId: string, sessionId: string, request: Request) {
+    const body = await parse(request, sessionSchema);
+    const updatedAt = Date.now();
+    await database!.saveSession(tenantId, { ...body, id: sessionId, updatedAt, state: withOwnUrls(body.state) });
+    return { updatedAt };
+  }
+
+  /** Adressen kommen vom Server, nie aus der Anfrage. Andere Nutzer des Mandanten öffnen sie später. */
+  function withOwnUrls(state: SessionState): SessionState {
+    const own = (shot: Shot): Shot => {
+      const result = shot.variant?.result;
+      return result
+        ? { ...shot, variant: { ...shot.variant!, result: { ...result, url: `${basePath}/assets/${result.assetId}` } } }
+        : shot;
+    };
+    return { ...state, versions: state.versions.map(own), shots: state.shots.map(own) };
+  }
+
   // ------------------------------------------------------------------ Routing
 
   async function route(request: Request): Promise<Response> {
@@ -448,16 +535,24 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     }
     if (resourceId !== undefined && !id.safeParse(resourceId).success) throw new StudioError("not-found");
 
+    if (resource === "sessions" && !database) throw new StudioError("not-found");
+
     switch (`${request.method} ${resource}${resourceId ? "/:id" : ""}`) {
-      case "GET config":
-        return json(config);
+      case "GET config": {
+        const sessions = { storage: database ? "database" : "browser", scope: tenant } as const;
+        return json({ ...config, sessions } satisfies StudioConfig);
+      }
+      case "GET sessions":
+        return json(await listSessions(tenant, user.tenantId, url.searchParams));
+      case "PUT sessions/:id":
+        return json(await saveSession(user.tenantId, resourceId!, request));
       case "POST uploads":
         return json(await createUpload(tenant, request), 201);
       case "PUT uploads/:id":
         await receiveUpload(tenant, resourceId!, request);
         return new Response(null, { status: 204 });
       case "POST jobs":
-        return json(await startImages(tenant, request), 202);
+        return json(await startImages(tenant, user.tenantId, request), 202);
       case "GET jobs/:id":
         return json(await loadJob(tenant, resourceId!));
       case "GET assets/:id": {

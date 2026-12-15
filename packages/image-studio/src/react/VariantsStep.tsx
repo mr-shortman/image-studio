@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ratioOf, type CropFrame, type CropRatio, type StudioResult } from "../contract/index.js";
+import { isPlanned, isRunning, ratioOf, type CropFrame, type CropRatio, type Shot, type StudioResult } from "../contract/index.js";
 import { CropDialog, cropTargetFor, type CropTarget } from "./CropDialog.js";
 import { describeReview } from "./ProposalStep.js";
 import { Button, Heading, Icon, Photo } from "./ui.js";
-import { isPlanned, isRunning, type Shot } from "./useWizard.js";
 import { Actions, type StepProps } from "./Wizard.js";
 
 export function VariantsStep(props: StepProps) {
@@ -77,7 +76,7 @@ export function VariantsStep(props: StepProps) {
       </main>
       <Actions
         error={wizard.error ? text.errors[wizard.error] : undefined}
-        hint={cost(planned.length) ?? (config!.demo ? text.demo : undefined)}
+        hint={cost(planned.length) ?? (config.demo ? text.demo : undefined)}
         start={
           <Button tone="quiet" onClick={() => wizard.patch({ step: 2 })}>
             {text.back}
@@ -168,7 +167,7 @@ function PlannedTile({ wizard, text, shot, focus }: StepProps & { shot: Shot; fo
           rows={1}
           autoFocus={focus}
           value={shot.text}
-          maxLength={wizard.config!.limits.maxTextLength}
+          maxLength={wizard.config.limits.maxTextLength}
           placeholder={text.variantPlaceholder}
           aria-label={text.variantPlaceholder}
           onChange={(event) => wizard.editShot(shot.id, event.target.value)}

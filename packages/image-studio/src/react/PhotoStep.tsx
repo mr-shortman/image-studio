@@ -34,7 +34,7 @@ export function PhotoStep({ wizard, text, locale, cost }: StepProps) {
   const textField = (
     <textarea
       rows={free ? 4 : 2}
-      maxLength={config!.limits.maxTextLength}
+      maxLength={config.limits.maxTextLength}
       value={state.text}
       placeholder={free ? text.describePlaceholder : text.wishPlaceholder}
       aria-label={free ? text.describeTitle : text.wish}
@@ -72,7 +72,7 @@ export function PhotoStep({ wizard, text, locale, cost }: StepProps) {
             <fieldset>
               <legend>{text.look}</legend>
               <div className="looks">
-                {config!.looks.map((look) => (
+                {config.looks.map((look) => (
                   <button
                     key={look.id}
                     type="button"

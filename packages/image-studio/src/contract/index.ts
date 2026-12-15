@@ -1,5 +1,5 @@
 /** Gemeinsamer Vertrag zwischen Komponente und Server. Keine Laufzeit-Abhängigkeiten. */
-export const CONTRACT_VERSION = 3;
+export const CONTRACT_VERSION = 4;
 
 export const ASPECT_RATIOS = ["1:1", "4:5", "3:4", "16:9"] as const;
 export type AspectRatio = (typeof ASPECT_RATIOS)[number];
@@ -39,6 +39,11 @@ export type StudioConfig = {
   limits: { maxVariants: number; maxUploadBytes: number; maxTextLength: number };
   /** Es ist kein Bildmodell verbunden, Ergebnisse sind Platzhalter. */
   demo: boolean;
+  /**
+   * Wo die Durchläufe liegen: in der Datenbank des Hosts oder nur in diesem Browser.
+   * scope trennt im Browser die Durchläufe verschiedener Mandanten.
+   */
+  sessions: { storage: "database" | "browser"; scope: string };
   /** Geschätzte Kosten pro Bild in USD, falls der Host sie anzeigen möchte. */
   costPerImageUsd?: number;
 };
@@ -49,18 +54,20 @@ export type UploadTicket = {
   upload: { url: string; method: "PUT"; headers: Record<string, string> };
 };
 
-export type ErrorCode =
-  | "unauthorized"
-  | "not-found"
-  | "invalid-request"
-  | "unsupported-image"
-  | "image-too-large"
-  | "image-too-small"
-  | "busy"
-  | "budget-exceeded"
-  | "content-rejected"
-  | "timeout"
-  | "internal";
+export const ERROR_CODES = [
+  "unauthorized",
+  "not-found",
+  "invalid-request",
+  "unsupported-image",
+  "image-too-large",
+  "image-too-small",
+  "busy",
+  "budget-exceeded",
+  "content-rejected",
+  "timeout",
+  "internal",
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export type ImagesRequest = {
   /** Gleicher Schlüssel, gleicher Job: ein Doppelklick kostet nicht doppelt. */
@@ -77,6 +84,8 @@ export type ImagesRequest = {
   texts: string[];
   /** Nur für task "crop": der Ausschnitt. Ob ergänzt wird, entscheidet der Server anhand des Rahmens. */
   crop?: CropFrame;
+  /** Der Durchlauf, zu dem die Bilder gehören. Der Server trägt fertige Bilder dort selbst ein. */
+  sessionId?: string;
 };
 
 /** Was die automatische Kontrolle gegenüber dem Foto bemängelt. */
@@ -110,7 +119,8 @@ export type StudioResult = {
 };
 
 /** "cropping": reiner Zuschnitt ohne Modellaufruf. */
-export type VariantStep = "generating" | "checking" | "correcting" | "cropping";
+export const VARIANT_STEPS = ["generating", "checking", "correcting", "cropping"] as const;
+export type VariantStep = (typeof VARIANT_STEPS)[number];
 export type Variant = {
   index: number;
   text: string;
@@ -121,3 +131,4 @@ export type Variant = {
 };
 export type ImagesJob = { id: string; status: "running" | "done" | "failed"; variants: Variant[] };
 export * from "./ratio.js";
+export * from "./session.js";
