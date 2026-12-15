@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ratioOf, type CropFrame, type CropRatio, type StudioResult } from "../contract/index.js";
-import { CropDialog, nearestRatio, type CropTarget } from "./CropDialog.js";
+import { CropDialog, cropTargetFor, type CropTarget } from "./CropDialog.js";
 import { describeReview } from "./ProposalStep.js";
 import { Button, Heading, Icon, Photo } from "./ui.js";
 import { isPlanned, isRunning, type Shot } from "./useWizard.js";
@@ -20,24 +20,12 @@ export function VariantsStep(props: StepProps) {
   const unusedIdeas = text.variantIdeas.filter((idea) => !state.shots.some((shot) => shot.text === idea));
   const full = planned.length >= maxVariants;
 
-  /**
-   * Öffnet den Zuschnitt. Auf einem Zuschnitt wird das Ausgangsbild mit dem letzten Rahmen geöffnet,
-   * damit nie ein Zuschnitt vom Zuschnitt entsteht.
-   */
   const openCrop = (result: StudioResult) => {
+    // Ein Fehler aus einer früheren Aktion gehört nicht in den Dialog
+    wizard.clearError();
     setLarge(null);
-    const crop = result.recipe.crop;
-    const base =
-      crop && result.recipe.baseAssetId
-        ? wizard.results.find((other) => other.assetId === result.recipe.baseAssetId)
-        : undefined;
-    if (crop && base) {
-      const { x, y, width, height } = crop;
-      const frame: CropFrame = { x, y, width, height };
-      setCropTarget({ base, ratio: result.recipe.aspectRatio, frame });
-    } else {
-      setCropTarget({ base: result, ratio: nearestRatio(result.width, result.height) });
-    }
+    const versions = state.versions.flatMap((version) => version.variant?.result ?? []);
+    setCropTarget(cropTargetFor(result, [...wizard.results, ...versions]));
   };
 
   return (

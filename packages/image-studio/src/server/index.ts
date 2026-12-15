@@ -3,6 +3,8 @@ export type { ImageStudioHandler, ImageStudioOptions, StudioUser } from "./studi
 export { defaultLooks } from "./looks.js";
 export { demoModel } from "./model.js";
 export type { ExtendHint, GenerateInput, ImageModel, ReviewInput } from "./model.js";
+export type { CropSeams } from "./crop.js";
+export type { ReviewExtension } from "./prompts.js";
 export { gemini } from "./gemini.js";
 export type { GeminiOptions } from "./gemini.js";
 export { fileStorage } from "./storage.js";

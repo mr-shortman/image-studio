@@ -66,47 +66,41 @@ export function nearestRatio(srcW: number, srcH: number): CropRatio {
 }
 
 /**
- * Kanten, die weniger als 1 % über das Bild hinausragen, rasten ein. Das Verhältnis bleibt:
- * die gegenüberliegende Kante rückt mit und die andere Achse schrumpft zentriert mit.
+ * Kanten, die weniger als 1 % über das Bild hinausragen, rasten ein. Das Verhältnis bleibt: Passt der
+ * Rahmen ins Bild, wird er nur verschoben. Ist er auf einer Achse haarscharf zu groß, schrumpft er auf
+ * die volle Bildkante und die andere Achse zentriert mit.
  */
-export function snapFrame(frame: CropFrame, srcW: number, srcH: number): CropFrame {
-  let fx = frame.x * srcW;
-  let fy = frame.y * srcH;
-  let fw = frame.width * srcW;
-  let fh = frame.height * srcH;
+export function snapFrame(frame: CropFrame): CropFrame {
+  let { x, y, width, height } = frame;
 
-  if (fx < 0 && -fx < SNAP * srcW) {
-    const d = -fx;
-    const shrink = (d * fh) / fw;
-    fx = 0;
-    fw -= d;
-    fh -= shrink;
-    fy += shrink / 2;
-  } else if (fx + fw > srcW && fx + fw - srcW < SNAP * srcW) {
-    const d = fx + fw - srcW;
-    const shrink = d / (fw / fh);
-    fw -= d;
-    fh -= shrink;
-    fy += shrink / 2;
-  }
+  /** Lage einer Achse nach dem Einrasten (0 bis 1 ist das Bild) und der Faktor für beide Achsen. */
+  const snapAxis = (start: number, size: number): { start: number; scale: number } => {
+    const before = -start;
+    const after = start + size - 1;
+    if (before <= 0 && after <= 0) return { start, scale: 1 };
+    if (before < SNAP && after < SNAP) {
+      if (size > 1) return { start: 0, scale: 1 / size };
+      return { start: before > 0 ? 0 : 1 - size, scale: 1 };
+    }
+    // Die andere Seite ragt weit hinaus und wird ohnehin ergänzt: nur die haarscharfe Seite bündig legen
+    if (before > 0 && before < SNAP) return { start: 0, scale: 1 };
+    if (after > 0 && after < SNAP) return { start: 1 - size, scale: 1 };
+    return { start, scale: 1 };
+  };
 
-  const aspect = fw / fh;
-  if (fy < 0 && -fy < SNAP * srcH) {
-    const d = -fy;
-    const shrink = d * aspect;
-    fy = 0;
-    fw -= shrink;
-    fh -= d;
-    fx += shrink / 2;
-  } else if (fy + fh > srcH && fy + fh - srcH < SNAP * srcH) {
-    const d = fy + fh - srcH;
-    const shrink = d * aspect;
-    fw -= shrink;
-    fh -= d;
-    fx += shrink / 2;
-  }
+  const horizontal = snapAxis(x, width);
+  x = horizontal.start;
+  y += (height * (1 - horizontal.scale)) / 2;
+  width *= horizontal.scale;
+  height *= horizontal.scale;
 
-  return { x: fx / srcW, y: fy / srcH, width: fw / srcW, height: fh / srcH };
+  const vertical = snapAxis(y, height);
+  y = vertical.start;
+  x += (width * (1 - vertical.scale)) / 2;
+  width *= vertical.scale;
+  height *= vertical.scale;
+
+  return { x, y, width, height };
 }
 
 export function viewToFrame(view: View, srcW: number, srcH: number, ratio: CropRatio): CropFrame {
@@ -140,6 +134,18 @@ function zoomed(view: View, factor: number, cx: number, cy: number, srcW: number
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 export type CropTarget = { base: StudioResult; ratio: CropRatio; frame?: CropFrame };
+
+/**
+ * Was der Dialog für ein Bild öffnet. Bei einem Zuschnitt ist das sein Ausgangsbild mit dem letzten Rahmen,
+ * damit nie ein Zuschnitt vom Zuschnitt entsteht. `known` sind alle Bilder der Sitzung, auch frühere Versionen.
+ */
+export function cropTargetFor(result: StudioResult, known: StudioResult[]): CropTarget {
+  const { crop, baseAssetId, aspectRatio } = result.recipe;
+  const base = crop && known.find((other) => other.assetId === baseAssetId);
+  if (!crop || !base) return { base: result, ratio: nearestRatio(result.width, result.height) };
+  const { x, y, width, height } = crop;
+  return { base, ratio: aspectRatio, frame: { x, y, width, height } };
+}
 
 export function CropDialog({
   target,
@@ -185,7 +191,7 @@ export function CropDialog({
     if (snapTimer.current) clearTimeout(snapTimer.current);
     snapTimer.current = setTimeout(() => {
       setView((current) => {
-        const snapped = snapFrame(viewToFrame(current, srcW, srcH, ratio), srcW, srcH);
+        const snapped = snapFrame(viewToFrame(current, srcW, srcH, ratio));
         return frameToView(snapped, srcW, srcH, ratio);
       });
     }, 250);
@@ -247,6 +253,8 @@ export function CropDialog({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const pan = 0.02;
+    // Jede Taste verlängert die Wartezeit, damit das Einrasten nicht gegen die Pfeiltasten arbeitet
+    snapSoon();
     const zoom = event.key === "+" || event.key === "=" ? 1.1 : event.key === "-" || event.key === "_" ? 1 / 1.1 : 0;
     if (zoom) {
       event.preventDefault();
@@ -267,15 +275,23 @@ export function CropDialog({
   };
 
   const changeRatio = (next: CropRatio) => {
+    // Ein noch ausstehendes Einrasten würde mit dem alten Format rechnen
+    if (snapTimer.current) clearTimeout(snapTimer.current);
     setRatio(next);
     // Startzustand nach jedem Formatwechsel ist „Füllen“
     setView(frameToView(fillFrame(srcW, srcH, next), srcW, srcH, next));
   };
 
-  const frame = viewToFrame(view, srcW, srcH, ratio);
+  // Angezeigt und abgeschickt wird der eingerastete Rahmen, auch solange die Ansicht noch nicht eingerastet ist
+  const frame = snapFrame(viewToFrame(view, srcW, srcH, ratio));
   const out = outputSize(frame, srcW, srcH);
   const extended = needsExtension(frame);
-  const valid = originalShare(frame) >= MIN_ORIGINAL_SHARE && Math.max(out.width, out.height) >= MIN_OUTPUT_EDGE;
+  const problem =
+    Math.max(out.width, out.height) < MIN_OUTPUT_EDGE
+      ? text.cropTooSmall
+      : originalShare(frame) < MIN_ORIGINAL_SHARE
+        ? text.cropTooLittle
+        : undefined;
   const slider = Math.max(
     0,
     Math.min(1000, Math.round((1000 * Math.log(view.s / SLIDER_MIN)) / Math.log(maxZoom(srcW, ratio) / SLIDER_MIN))),
@@ -286,12 +302,11 @@ export function CropDialog({
   };
 
   const confirm = () => {
-    const snapped = snapFrame(frame, srcW, srcH);
     void onSubmit(ratio, {
-      x: round6(snapped.x),
-      y: round6(snapped.y),
-      width: round6(snapped.width),
-      height: round6(snapped.height),
+      x: round6(frame.x),
+      y: round6(frame.y),
+      width: round6(frame.width),
+      height: round6(frame.height),
     });
   };
 
@@ -352,7 +367,7 @@ export function CropDialog({
             </Button>
             <Button
               tone="quiet"
-              onClick={() => setView(frameToView(wholeFrame(srcW, srcH, ratio), srcW, srcH, ratio))}
+              onClick={() => setView(frameToView(snapFrame(wholeFrame(srcW, srcH, ratio)), srcW, srcH, ratio))}
             >
               {text.cropWhole}
             </Button>
@@ -373,9 +388,9 @@ export function CropDialog({
             </span>
           </div>
           {Math.max(out.width, out.height) < 800 && <p className="crop-note">{text.cropSmall}</p>}
-          {!valid && (
+          {problem && (
             <p className="error" role="alert">
-              {text.cropTooLittle}
+              {problem}
             </p>
           )}
           {error && (
@@ -390,7 +405,7 @@ export function CropDialog({
           {text.close}
         </Button>
         <span className="spacer">{extended ? cost(1) : undefined}</span>
-        <Button tone="primary" busy={submitting} disabled={!valid} onClick={confirm}>
+        <Button tone="primary" busy={submitting} disabled={problem !== undefined} onClick={confirm}>
           {extended ? text.cropActionExtend : text.cropAction}
         </Button>
       </footer>

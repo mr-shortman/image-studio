@@ -123,8 +123,7 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 
 ## 8. Offen
 
-- Unterstützt `gemini-nano-banana-3` alle sieben Zuschnitt-Formate (1:1, 4:5, 3:4, 16:9, 4:3, 3:2, 9:16)? Sonst nächstliegendes Format erzeugen und zuschneiden.
-  Grenzwert und Breite des Übergangs beim Ergänzen sowie 1K oder 2K klärt der Vorabtest in [features/spec.md](features/spec.md).
+- Ränder ergänzen bei 16:9 zu 9:16 und bei angeschnittenem Produkt mit dem echten Modell prüfen. Der übrige Vorabtest ist bestanden, siehe [features/spec.md](features/spec.md)
 - Mehr Rohfotos testen, möglichst mit dem fertigen Handbild desselben Produkts
 - IPTC-Kennzeichnung und WebP für die fertigen Bilder
 - Automatisches Löschen per Lifecycle-Regel am Bucket, direkter Upload zu R2 ungetestet

@@ -19,8 +19,11 @@ export const CROP_MIN_EDGE = 512;
 const MIN_ORIGINAL_SHARE = 0.3;
 /** Breite des weichen Übergangs vom Modellergebnis zum Original, in Canvas-Pixeln. */
 const TRANSITION_PX = 24;
-/** Erlaubte mittlere Farbabweichung im Randstreifen (0–255). Größer gilt der Ergänzungversuch als misslungen. */
-export const TRANSITION_TOLERANCE = 24;
+/**
+ * Erlaubte mittlere Farbabweichung im Randstreifen (0–255). Größer gilt der Ergänzungversuch als misslungen.
+ * Vorabtest vom 15.12.2026: passende Ränder 0,7 bis 4,6, der Rand einer anderen Stimmung ab 17,9.
+ */
+export const TRANSITION_TOLERANCE = 12;
 
 const NEUTRAL_GRAY = { r: 128, g: 128, b: 128 } as const;
 
@@ -35,7 +38,7 @@ export type CropPlan = {
   canvas: { width: number; height: number };
   /** Der originale Bildteil auf der Fläche, in Canvas-Pixeln. */
   part: { x: number; y: number; width: number; height: number };
-  /** Ränder, an denen der Rahmen über das Bild hinausragt. */
+  /** Ränder, an denen auf der Fläche mindestens ein Pixel fehlt. */
   seams: CropSeams;
   /** true: es fehlt Fläche, Weg B. */
   extended: boolean;
@@ -54,9 +57,10 @@ export async function planCrop(bytes: Uint8Array, frame: CropFrame, ratio: CropR
   }
   if (frame.width <= 0 || frame.height <= 0) throw invalid("Rahmen ist leer");
 
-  const source = await sharp(bytes, { limitInputPixels: MAX_PIXELS }).metadata();
-  const srcW = source.width;
-  const srcH = source.height;
+  // Maße nach EXIF-Drehung, denn zugeschnitten wird das gedrehte Bild
+  const { autoOrient } = await sharp(bytes, { limitInputPixels: MAX_PIXELS }).metadata();
+  const srcW = autoOrient.width;
+  const srcH = autoOrient.height;
   if (!srcW || !srcH) throw invalid("Ausgangsbild hat keine Maße");
 
   const fx = Math.round(frame.x * srcW);
@@ -75,22 +79,23 @@ export async function planCrop(bytes: Uint8Array, frame: CropFrame, ratio: CropR
   if (partW <= 0 || partH <= 0) throw invalid("Rahmen trifft das Bild nicht");
   if ((partW * partH) / (fw * fh) < MIN_ORIGINAL_SHARE) throw invalid("Zu wenig Original im Ausschnitt");
 
-  const seams: CropSeams = { left: fx < 0, top: fy < 0, right: fx + fw > srcW, bottom: fy + fh > srcH };
-  const extended = seams.left || seams.top || seams.right || seams.bottom;
-  const scale = extended ? Math.min(1, CANVAS_MAX_EDGE / Math.max(fw, fh)) : 1;
+  const scale = Math.min(1, CANVAS_MAX_EDGE / Math.max(fw, fh));
+  const canvas = { width: Math.round(fw * scale), height: Math.round(fh * scale) };
+  // Kanten statt Breiten runden, damit der Bildteil nie über die Fläche hinausragt
+  const x = Math.round((left - fx) * scale);
+  const y = Math.round((top - fy) * scale);
+  const right = Math.round((left - fx + partW) * scale);
+  const bottom = Math.round((top - fy + partH) * scale);
+  // Ein Überstand, der auf der Fläche keinen Pixel ergibt, ist keine Naht und kein Grund für einen Modellaufruf
+  const seams: CropSeams = { left: x > 0, top: y > 0, right: right < canvas.width, bottom: bottom < canvas.height };
 
   return {
     frame: { x: fx, y: fy, width: fw, height: fh },
     partSource: { left, top, width: partW, height: partH },
-    canvas: { width: Math.round(fw * scale), height: Math.round(fh * scale) },
-    part: {
-      x: Math.round((left - fx) * scale),
-      y: Math.round((top - fy) * scale),
-      width: Math.round(partW * scale),
-      height: Math.round(partH * scale),
-    },
+    canvas,
+    part: { x, y, width: right - x, height: bottom - y },
     seams,
-    extended,
+    extended: seams.left || seams.top || seams.right || seams.bottom,
   };
 }
 
@@ -98,7 +103,7 @@ export async function planCrop(bytes: Uint8Array, frame: CropFrame, ratio: CropR
 export async function cropBytes(bytes: Uint8Array, plan: CropPlan): Promise<Buffer> {
   return sharp(bytes, { limitInputPixels: MAX_PIXELS })
     .rotate()
-    .extract({ left: plan.frame.x, top: plan.frame.y, width: plan.frame.width, height: plan.frame.height })
+    .extract(plan.partSource)
     .png()
     .toBuffer();
 }

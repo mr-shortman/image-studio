@@ -1,10 +1,12 @@
 import sharp from "sharp";
 import { ratioOf, type CropRatio, type Locale, type Review } from "../contract/index.js";
+import type { CropSeams } from "./crop.js";
+import type { ReviewExtension } from "./prompts.js";
 
 /** Wo der vorhandene Bildteil auf der Ergänigungsfläche sitzt und welche Ränder fortzuschreiben sind. */
 export type ExtendHint = {
   part: { x: number; y: number; width: number; height: number };
-  seams: { left: boolean; top: boolean; right: boolean; bottom: boolean };
+  seams: CropSeams;
 };
 
 export type GenerateInput = {
@@ -15,7 +17,14 @@ export type GenerateInput = {
   /** Nur bei "crop" mit ergänztem Rand: das letzte Bild ist die graue Fläche, die fortgeschrieben werden soll. */
   extend?: ExtendHint;
 };
-export type ReviewInput = { photo: Buffer; result: Buffer; wishes: string[]; locale: Locale };
+export type ReviewInput = {
+  photo: Buffer;
+  result: Buffer;
+  wishes: string[];
+  locale: Locale;
+  /** Nur bei "crop" mit ergänztem Rand: Zu prüfen sind dann allein die neuen Ränder. */
+  extension?: ReviewExtension;
+};
 
 export type ImageModel = {
   name: string;
@@ -90,25 +99,25 @@ async function extendPlaceholder(canvas: Uint8Array, { part, seams }: ExtendHint
     });
   if (seams.left && x > 0)
     ops.push({
-      input: await sharp(await strip(x, y, 1, ph)).resize(x, ph).toBuffer(),
+      input: await sharp(await strip(x, y, 1, ph)).resize(x, ph, { fit: "fill" }).toBuffer(),
       left: 0,
       top: y,
     });
   if (seams.right && right > 0)
     ops.push({
-      input: await sharp(await strip(x + pw - 1, y, 1, ph)).resize(right, ph).toBuffer(),
+      input: await sharp(await strip(x + pw - 1, y, 1, ph)).resize(right, ph, { fit: "fill" }).toBuffer(),
       left: x + pw,
       top: y,
     });
   if (seams.top && y > 0)
     ops.push({
-      input: await sharp(await strip(x, y, pw, 1)).resize(pw, y).toBuffer(),
+      input: await sharp(await strip(x, y, pw, 1)).resize(pw, y, { fit: "fill" }).toBuffer(),
       left: x,
       top: 0,
     });
   if (seams.bottom && bottom > 0)
     ops.push({
-      input: await sharp(await strip(x, y + ph - 1, pw, 1)).resize(pw, bottom).toBuffer(),
+      input: await sharp(await strip(x, y + ph - 1, pw, 1)).resize(pw, bottom, { fit: "fill" }).toBuffer(),
       left: x,
       top: y + ph,
     });

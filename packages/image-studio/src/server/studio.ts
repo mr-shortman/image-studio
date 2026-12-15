@@ -22,7 +22,7 @@ import { buildCanvas, composeExtended, cropBytes, planCrop, TRANSITION_TOLERANCE
 import { StudioError } from "./errors.js";
 import { checkImage, forModel, preview } from "./images.js";
 import type { ImageModel } from "./model.js";
-import { buildExtendPrompt, buildPrompt } from "./prompts.js";
+import { buildExtendPrompt, buildPrompt, type ReviewExtension } from "./prompts.js";
 import type { StudioStorage } from "./storage.js";
 
 export type StudioUser = { tenantId: string };
@@ -327,6 +327,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       });
     }
 
+    // Was schon am Ausgangsbild bemängelt wurde, sitzt im unveränderten Originalteil. Eine Korrektur hilft dort nicht
+    const known = meta?.review ?? { added: [], missing: [] };
     const canvas = await buildCanvas(base, plan);
     // Das Modell bekommt die Fläche als WebP, wie auch alle anderen Eingabebilder. Verlustfrei:
     // schon quality 92 verschiebt sattige Flächen stark, und der Übergang wird gegen das Original gemessen
@@ -335,16 +337,20 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       await reserveBudget(tenant, model.costPerImageUsd);
       const image = await model.generate({
         images: photo ? [photo, canvasForModel] : [canvasForModel],
-        prompt: buildExtendPrompt({ hasPhoto: photo !== undefined, rejected, seam }),
+        prompt: buildExtendPrompt({ hasPhoto: photo !== undefined, seams: plan.seams, rejected, seam }),
         aspectRatio: body.aspectRatio,
         extend: { part: plan.part, seams: plan.seams },
       });
       const composed = await composeExtended(image, base, plan);
       await update({ step: "checking" });
-      return { ...composed, review: await reviewImage(photo, composed.image, wishes, body) };
+      const review = await reviewImage(photo, composed.image, wishes, body, {
+        seams: plan.seams,
+        known: [...known.added, ...known.missing],
+      });
+      return { ...composed, review: review && newInMargin(review, known) };
     };
 
-    const failed = (candidate: { deviation: number }) => candidate.deviation > TRANSITION_TOLERANCE;
+    const failed = (candidate: { deviation: number }) => !(candidate.deviation <= TRANSITION_TOLERANCE);
     const score = (candidate: { deviation: number; review?: Review }) =>
       (failed(candidate) ? 10_000 : 0) + candidate.deviation + problems(candidate.review) * 100;
 
@@ -364,7 +370,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     return storeResult(tenant, body, look, wishes, {
       image: best.image,
       origin: model.demo ? "placeholder" : photo ? "ai-product" : "ai-full",
-      review: best.review,
+      review: { added: [...known.added, ...(best.review?.added ?? [])], missing: known.missing },
       extended: true,
     });
   }
@@ -406,10 +412,16 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   }
 
   /** Fällt die Kontrolle aus, geht das Bild trotzdem an den Nutzer. Er prüft ohnehin selbst. */
-  async function reviewImage(photo: Buffer | undefined, result: Buffer, wishes: string[], body: ImagesRequest) {
+  async function reviewImage(
+    photo: Buffer | undefined,
+    result: Buffer,
+    wishes: string[],
+    body: ImagesRequest,
+    extension?: ReviewExtension,
+  ) {
     if (!photo || !model.review) return undefined;
     try {
-      return await model.review({ photo, result, wishes, locale: body.locale });
+      return await model.review({ photo, result, wishes, locale: body.locale, extension });
     } catch (error) {
       report(error);
       return undefined;
@@ -474,6 +486,16 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 }
 
 const problems = (review: Review | undefined) => (review ? review.added.length + review.missing.length : 0);
+
+/**
+ * Befunde, die erst durch das Ergänzen entstanden sind. Fehlende Teile zählen nicht: Der Originalteil
+ * ist unverändert, und was außerhalb des Rahmens liegt, hat der Nutzer bewusst abgeschnitten.
+ */
+function newInMargin(review: Review, known: Review): Review {
+  const normal = (item: string) => item.trim().toLowerCase();
+  const old = new Set(known.added.map(normal));
+  return { added: review.added.filter((item) => !old.has(normal(item))), missing: [] };
+}
 
 const imageResponse = (bytes: Uint8Array, contentType: string, cacheControl: string) =>
   new Response(new Uint8Array(bytes), {

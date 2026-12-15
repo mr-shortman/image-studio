@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ImagesJob, Review, UploadTicket } from "../src/contract/index.js";
+import { ratioOf, type ImagesJob, type Review, type StudioResult, type UploadTicket } from "../src/contract/index.js";
 import {
+  cropTargetFor,
   fillFrame,
   frameToView,
   maxZoom,
@@ -17,6 +18,8 @@ import {
   viewToFrame,
   wholeFrame,
 } from "../src/react/CropDialog.js";
+import { composeExtended, cropBytes, planCrop, TRANSITION_TOLERANCE } from "../src/server/crop.js";
+import { buildExtendPrompt, buildReviewPrompt } from "../src/server/prompts.js";
 import {
   createImageStudio,
   defaultLooks,
@@ -26,6 +29,7 @@ import {
   type ImageModel,
   type ImageStudioHandler,
   type ImageStudioOptions,
+  type ReviewInput,
 } from "../src/server/index.js";
 
 const BASE = "http://localhost/api/studio";
@@ -172,18 +176,47 @@ describe("Rahmenberechnung", () => {
   });
 
   it("rastet Kanten unter 1 % ein und hält das Seitenverhältnis", () => {
-    const frame = { x: -0.005, y: 0.1, width: 1.01, height: 1.01 };
-    const snapped = snapFrame(frame, 1000, 1000);
+    const snapped = snapFrame({ x: -0.005, y: 0.1, width: 1.01, height: 1.01 });
     expect(snapped.x).toBeCloseTo(0);
-    expect((snapped.width * 1000) / (snapped.height * 1000)).toBeCloseTo(1);
-    expect(snapped.width).toBeCloseTo(1.005);
-    // 5 %überstand rastet nicht ein
-    expect(snapFrame({ x: -0.05, y: 0, width: 1.1, height: 1.1 }, 1000, 1000)).toEqual({
-      x: -0.05,
-      y: 0,
-      width: 1.1,
-      height: 1.1,
+    expect(snapped.width).toBeCloseTo(1);
+    expect(snapped.width / snapped.height).toBeCloseTo(1);
+    // 5 % Überstand rastet nicht ein
+    const far = { x: -0.05, y: 0, width: 1.1, height: 1.1 };
+    expect(snapFrame(far)).toEqual(far);
+  });
+
+  it("macht aus einem Haarspalt auf allen Seiten keinen bezahlten Auftrag", () => {
+    expect(needsExtension(snapFrame({ x: -0.005, y: -0.005, width: 1.01, height: 1.01 }))).toBe(false);
+    // Modelle liefern 16:9 als 1376 × 768: „Ganzes Bild“ im selben Format bleibt kostenlos
+    for (const [width, height, ratio] of [[1376, 768, "16:9"], [896, 1200, "3:4"], [928, 1152, "4:5"]] as const) {
+      const snapped = snapFrame(wholeFrame(width, height, ratio));
+      expect(needsExtension(snapped)).toBe(false);
+      const out = outputSize(snapped, width, height);
+      expect(Math.abs(out.width / out.height / ratioOf(ratio) - 1)).toBeLessThan(0.01);
+    }
+  });
+
+  it("verschiebt beim Einrasten, statt unter die Mindestgröße zu schrumpfen", () => {
+    const right = snapFrame({ x: -8 / 1024, y: 0.2, width: 0.5, height: 0.5 });
+    expect(right).toEqual({ x: 0, y: 0.2, width: 0.5, height: 0.5 });
+    const corner = snapFrame({ x: 0.505, y: 0.505, width: 0.5, height: 0.5 });
+    expect(corner).toEqual({ x: 0.5, y: 0.5, width: 0.5, height: 0.5 });
+  });
+
+  it("öffnet für einen Zuschnitt sein Ausgangsbild, auch wenn es nicht mehr freigegeben ist", () => {
+    const image = (assetId: string, recipe: Partial<StudioResult["recipe"]> = {}): StudioResult => ({
+      assetId,
+      url: "",
+      width: 1024,
+      height: 1024,
+      mimeType: "image/png",
+      origin: "ai-product",
+      recipe: { task: "proposal", look: { id: "x", version: 1 }, aspectRatio: "1:1", model: "test", texts: [], ...recipe },
     });
+    const frame = { x: 0, y: 0.2, width: 1, height: 0.5625 };
+    const crop = image("crop", { task: "crop", aspectRatio: "16:9", baseAssetId: "a", crop: { ...frame, extended: false } });
+    expect(cropTargetFor(crop, [image("b"), crop, image("a")])).toMatchObject({ base: { assetId: "a" }, ratio: "16:9", frame });
+    expect(cropTargetFor(image("b"), [])).toMatchObject({ base: { assetId: "b" }, ratio: "1:1" });
   });
 
   it("rechnet View und Rahmen hin und her", () => {
@@ -379,6 +412,101 @@ describe("Zuschnitt mit Ergänzung (Weg B)", () => {
     const body = { ...cropBody(baseAssetId, "16:9", wholeFrame(1024, 1024, "16:9")), idempotencyKey: randomUUID() };
     await Promise.all([run(studio, body), run(studio, body)]);
     expect(calls).toBe(1);
+  });
+});
+
+describe("Befunde und Aufträge beim Ergänzen", () => {
+  /** Modell, das die Fläche passend fortschreibt und je Aufruf den nächsten Befund liefert. */
+  function matchingModel(reviews: Review[]) {
+    const generated: GenerateInput[] = [];
+    const reviewed: ReviewInput[] = [];
+    const model: ImageModel = {
+      name: "test",
+      costPerImageUsd: 0,
+      async generate(input) {
+        generated.push(input);
+        return picture("red", 1024, 1024);
+      },
+      async review(input) {
+        reviewed.push(input);
+        return reviews.shift() ?? { added: [], missing: [] };
+      },
+    };
+    return { model, generated, reviewed };
+  }
+
+  async function extend(reviews: Review[]) {
+    const { model, generated, reviewed } = matchingModel(reviews);
+    const studio = setup({ model });
+    const photoAssetId = await upload(studio, await picture("red"));
+    const base = (await run(studio, { photoAssetId })).variants[0]!.result!;
+    const before = generated.length;
+    const body = { ...cropBody(base.assetId, "16:9", wholeFrame(1024, 1024, "16:9")), photoAssetId };
+    const result = (await run(studio, body)).variants[0]!.result!;
+    return { base, result, calls: generated.slice(before), reviewed };
+  }
+
+  it("bezahlt keine Korrektur für einen Befund, den schon das Ausgangsbild hat", async () => {
+    const { base, result, calls, reviewed } = await extend([STAND, STAND, STAND]);
+    expect(base.review).toEqual(STAND);
+    expect(calls).toHaveLength(1);
+    expect(result.review).toEqual(STAND);
+    expect(reviewed.at(-1)!.extension).toMatchObject({ known: ["Kranzständer"], seams: { left: true, right: true } });
+  });
+
+  it("bezahlt keine Korrektur für bewusst abgeschnittene Teile", async () => {
+    const { result, calls } = await extend([{ added: [], missing: [] }, { added: [], missing: ["Kerze"] }]);
+    expect(calls).toHaveLength(1);
+    expect(result.review).toBeUndefined();
+  });
+
+  it("korrigiert einmal, wenn im Rand ein neuer Gegenstand steht", async () => {
+    const none = { added: [], missing: [] };
+    const { result, calls } = await extend([none, { added: ["Vase"], missing: [] }, none]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.prompt).toContain('it contained "Vase"');
+    expect(result.review).toBeUndefined();
+  });
+
+  it("nennt im Auftrag die echte Lage der grauen Fläche und keine leere Begründung", () => {
+    const seams = { left: true, top: false, right: true, bottom: false };
+    const prompt = buildExtendPrompt({ hasPhoto: true, seams, rejected: { added: [], missing: [] }, seam: true });
+    expect(prompt).toContain("grey area at the left and right");
+    expect(prompt).not.toContain("photo part on the left");
+    expect(prompt).not.toContain("was rejected");
+    expect(buildReviewPrompt([], "German", { seams, known: ["Vase"] })).toContain('do not report again: "Vase"');
+  });
+
+  it("ergänzt im Demo-Modus jede Standard-Stimmung", async () => {
+    const studio = setup({ model: demoModel({ delayMs: 0 }) });
+    for (const { id } of defaultLooks) {
+      const base = (await run(studio, { lookId: id, texts: ["Kranz"] })).variants[0]!.result!;
+      for (const ratio of ["16:9", "9:16"] as const) {
+        const body = cropBody(base.assetId, ratio, wholeFrame(base.width, base.height, ratio));
+        expect((await run(studio, { ...body, lookId: id })).variants[0]!.status, `${id} ${ratio}`).toBe("done");
+      }
+    }
+  }, 30_000);
+});
+
+describe("Plan und Naht", () => {
+  it("rechnet bei EXIF-Drehung mit den gedrehten Maßen", async () => {
+    const photo = await sharp(await twoTone(1600, 900)).withMetadata({ orientation: 6 }).jpeg().toBuffer();
+    // Gedreht 900 × 1600: oben rot, unten blau
+    const plan = await planCrop(photo, { x: 0, y: 0.4375, width: 1, height: 0.5625 }, "1:1");
+    const cropped = await cropBytes(photo, plan);
+    expect(await sharp(cropped).metadata()).toMatchObject({ width: 900, height: 900 });
+    expect((await pixelAt(cropped, 450, 20))[0]).toBeGreaterThan(200);
+    expect((await pixelAt(cropped, 450, 880))[2]).toBeGreaterThan(200);
+  });
+
+  it("prüft die übrigen Nähte auch dann, wenn ein Überstand auf 0 px gerundet wird", async () => {
+    const source = await picture("red", 2000, 2000);
+    const width = 2001 / 2000;
+    const plan = await planCrop(source, { x: 0, y: 0, width, height: (width * 16) / 9 }, "9:16");
+    expect(plan.seams).toEqual({ left: false, top: false, right: false, bottom: true });
+    const { deviation } = await composeExtended(await picture("blue", 900, 1600), source, plan);
+    expect(deviation).toBeGreaterThan(TRANSITION_TOLERANCE);
   });
 });
 
