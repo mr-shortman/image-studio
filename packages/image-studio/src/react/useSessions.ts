@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { StudioConfig } from "../contract/index.js";
+import type { AspectRatio, StudioConfig } from "../contract/index.js";
 import { ApiError, createApi, type StudioErrorCode } from "./api.js";
 import { createBackend } from "./session-backend.js";
 import { createSessionStore, type SessionList, type SessionStore } from "./session-store.js";
@@ -11,6 +11,8 @@ export function useSessions(options: {
   endpoint: string;
   productId?: string;
   resumeLatest: boolean;
+  /** Format des ersten Durchlaufs. */
+  aspectRatio: AspectRatio;
   onError?: (error: { code: StudioErrorCode }) => void;
 }) {
   const { endpoint, resumeLatest } = options;
@@ -20,6 +22,8 @@ export function useSessions(options: {
   const [loadError, setLoadError] = useState<StudioErrorCode | null>(null);
   const [attempt, setAttempt] = useState(0);
 
+  const aspectRatio = useRef(options.aspectRatio);
+  aspectRatio.current = options.aspectRatio;
   const onError = useRef(options.onError);
   onError.current = options.onError;
   const fail = useCallback((reason: unknown): StudioErrorCode => {
@@ -43,6 +47,7 @@ export function useSessions(options: {
         productId,
         openKey: `image-studio:open:${JSON.stringify([endpoint, productId])}`,
         resumeLatest,
+        aspectRatio: aspectRatio.current,
         onError: fail,
       });
       await store.load();

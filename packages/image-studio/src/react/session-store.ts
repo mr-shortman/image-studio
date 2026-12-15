@@ -4,6 +4,7 @@ import {
   failJob,
   isEmpty,
   runningJobs,
+  type AspectRatio,
   type Session,
   type SessionState,
 } from "../contract/index.js";
@@ -46,6 +47,8 @@ export function createSessionStore(options: {
   openKey: string;
   /** Ohne gemerkten Durchlauf mit dem letzten weitermachen statt mit einem leeren. */
   resumeLatest: boolean;
+  /** Format des ersten Durchlaufs. */
+  aspectRatio?: AspectRatio;
   onError: (error: unknown) => StudioErrorCode;
 }) {
   const { backend, productId, openKey, onError } = options;
@@ -201,7 +204,10 @@ export function createSessionStore(options: {
 
   /** Beginnt einen neuen Durchlauf. Stimmung und Format kommen vom letzten. */
   function create(state: Partial<SessionState> = {}, open = true): void {
-    const { lookId, aspectRatio } = entries.get(openId)?.session.state ?? EMPTY_STATE;
+    const { lookId, aspectRatio } = entries.get(openId)?.session.state ?? {
+      ...EMPTY_STATE,
+      aspectRatio: options.aspectRatio ?? EMPTY_STATE.aspectRatio,
+    };
     const now = Date.now();
     const entry: Entry = {
       session: {

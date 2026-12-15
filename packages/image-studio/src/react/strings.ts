@@ -44,6 +44,8 @@ const de = {
   look: "Stimmung",
   format: "Format",
   wish: "Besonderer Wunsch",
+  /** Eigene Namen für Stimmungen nach id, sonst gilt der Name vom Server. */
+  looks: {} as Record<string, string>,
   optional: "optional",
   wishPlaceholder: "z. B. Schleife gut lesbar",
   createProposal: "Vorschlag erstellen",
@@ -141,6 +143,13 @@ const de = {
 
 export type Strings = typeof de;
 
+/** Nur die Texte, die anders lauten sollen. Der Rest bleibt in der gewählten Sprache. */
+export type StudioText = Partial<Omit<Strings, "status" | "working" | "errors">> & {
+  status?: Partial<Strings["status"]>;
+  working?: Partial<Strings["working"]>;
+  errors?: Partial<Strings["errors"]>;
+};
+
 const en: Strings = {
   steps: ["Photo", "Proposal", "Variants"],
   progress: "Progress",
@@ -179,6 +188,7 @@ const en: Strings = {
   readyTitle: "What mood should it have?",
   readyLead: "Pick a mood. You can change everything else in a moment.",
   look: "Mood",
+  looks: {},
   format: "Format",
   wish: "Special request",
   optional: "optional",
@@ -270,3 +280,16 @@ const en: Strings = {
 };
 
 export const strings: Record<Locale, Strings> = { de, en };
+
+/** Ein ausdrückliches undefined heißt: nichts ersetzen. */
+export const override = <T extends object>(base: T, changes: Partial<T> = {}): T => ({
+  ...base,
+  ...(Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)) as Partial<T>),
+});
+
+export const mergeText = (base: Strings, { status, working, errors, ...changes }: StudioText = {}): Strings => ({
+  ...override(base, changes),
+  status: override(base.status, status),
+  working: override(base.working, working),
+  errors: override(base.errors, errors),
+});

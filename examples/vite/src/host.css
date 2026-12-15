@@ -1,12 +1,41 @@
-:root { color-scheme: light dark; font-family: system-ui, sans-serif; background: light-dark(#ededea, #101010); }
+/* Die Ebene des Studios liegt unter den eigenen Regeln, deshalb haben Klassen der App Vorrang. */
+@layer image-studio, app;
+
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; background: light-dark(#ededea, #101010); --app-accent: #3457d5; }
 body { margin: 0; }
 main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 48px; }
-header { margin-bottom: 20px; }
+main > header { margin-bottom: 20px; }
 h1 { margin: 0 0 6px; font-size: 20px; }
-header p { margin: 0; }
+main > header p { margin: 0; }
+main > header nav { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 12px; }
+main > header nav a { color: inherit; }
+main > header nav a[aria-current] { font-weight: 600; text-decoration: none; }
 .images { display: flex; gap: 8px; overflow-x: auto; }
 .images img { display: block; width: 72px; height: 72px; object-fit: cover; border-radius: 8px; }
 
-/* Absichtlich störend: Nichts davon darf im Studio ankommen. */
-button { background: hotpink !important; text-transform: uppercase; border-radius: 0 !important; }
-.stage, .body, .actions { display: none !important; }
+/* Absichtlich störend: Nichts davon darf im abgeschotteten Studio ankommen. */
+.hostile button { background: hotpink !important; text-transform: uppercase; border-radius: 0 !important; }
+.hostile :is(.is-stage, .is-body, .is-actions) { display: none !important; }
+
+/* Beispiel "Theme und Texte": Feinheiten im abgeschotteten Studio über ::part() */
+.themed::part(button-primary) { letter-spacing: .04em; text-transform: uppercase; }
+
+/* Beispiel "Komponenten der App" */
+@layer app {
+  .app-card { border: 0; box-shadow: 0 8px 30px rgb(0 0 0 / .12); }
+  .app-title { font-size: 22px; color: var(--app-accent); }
+  .app-progress { margin: 0; padding: 16px 20px 0; }
+  .app-field { display: grid; gap: 8px; font-weight: 600; }
+  .app-field select { padding: 10px; font: inherit; border-radius: 8px; }
+  .app-button { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border: 1px solid var(--app-accent); border-radius: 8px; background: Canvas; color: inherit; font: inherit; cursor: pointer; }
+  .app-button-primary { background: var(--app-accent); color: #fff; }
+  .app-button-quiet { border-color: transparent; background: none; }
+  .app-button:disabled { opacity: .5; }
+}
+
+/* Beispiel "Eigene Oberfläche" */
+.chat { display: grid; justify-items: start; gap: 16px; }
+.chat img { width: 240px; border-radius: 16px; }
+.chat img:first-of-type { justify-self: end; }
+.chat form { display: flex; gap: 8px; width: 100%; }
+.chat form input { flex: 1; padding: 10px; font: inherit; }

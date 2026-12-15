@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  EMPTY_STATE,
   currentVersion,
   isPlanned,
+  type AspectRatio,
   type CropFrame,
   type CropRatio,
   type ImagesJob,
   type Locale,
+  type Session,
   type SessionState,
   type Shot,
   type StudioConfig,
@@ -19,66 +22,99 @@ const PLANNED_AT_START = 3;
 
 const newShot = (text: string): Shot => ({ id: crypto.randomUUID(), text });
 
-/** Die Schritte eines Durchlaufs. Für jeden geöffneten Durchlauf gibt es eine eigene Instanz. */
+/** Was nur diese Seite angeht und nicht gespeichert wird. */
+type Local = {
+  upload: { previewUrl: string } | null;
+  error: StudioErrorCode | null;
+  submitting: boolean;
+  finishing: boolean;
+  /** Anzahl der zuletzt übernommenen Bilder, 0 während der Arbeit. */
+  finished: number;
+};
+const IDLE: Local = { upload: null, error: null, submitting: false, finishing: false, finished: 0 };
+
+/**
+ * Die Schritte des geöffneten Durchlaufs. Jede Aktion gehört zu dem Durchlauf, in dem sie begann, auch wenn der
+ * Nutzer inzwischen einen anderen geöffnet hat. Solange noch geladen wird, fehlen config, store und session.
+ */
 export function useWizard(options: {
   api: Api;
-  config: StudioConfig;
-  store: SessionStore;
-  sessionId: string;
-  saved: SessionState;
+  config: StudioConfig | undefined;
+  store: SessionStore | undefined;
+  session: Session | undefined;
   locale: Locale;
   defaultLook?: string;
+  aspectRatios: readonly AspectRatio[];
   ideas: string[];
   fail: (reason: unknown) => StudioErrorCode;
+  onSelect: (results: StudioResult[]) => void | Promise<void>;
 }) {
-  const { api, config, store, sessionId, saved, locale, ideas, fail } = options;
-  const [upload, setUpload] = useState<{ previewUrl: string } | null>(null);
-  const [error, setError] = useState<StudioErrorCode | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const uploadRun = useRef(0);
-  const previewUrl = useRef<string>(undefined);
+  const { api, config, store, session, locale, aspectRatios, ideas, fail, onSelect } = options;
+  const sessionId = session?.id ?? "";
+  const saved = session?.state ?? EMPTY_STATE;
 
-  // Eine Stimmung kann es beim Host inzwischen nicht mehr geben
-  const known = (lookId: string | undefined) => config.looks.some((look) => look.id === lookId);
+  const [locals, setLocals] = useState<Readonly<Record<string, Local>>>({});
+  const local = locals[sessionId] ?? IDLE;
+  const setLocal = (change: Partial<Local>) =>
+    setLocals((all) => ({ ...all, [sessionId]: { ...(all[sessionId] ?? IDLE), ...change } }));
+  // Wer einen Durchlauf verlässt, findet ihn später ohne alte Meldung wieder
+  useEffect(
+    () => () =>
+      setLocals((all) =>
+        all[sessionId] ? { ...all, [sessionId]: { ...all[sessionId], error: null, finished: 0 } } : all,
+      ),
+    [sessionId],
+  );
+  /** Die lokale Vorschau des letzten Fotos je Durchlauf. */
+  const previews = useRef(new Map<string, string>());
+
+  // Stimmung oder Format kann es beim Host inzwischen nicht mehr geben
+  const known = (lookId: string | undefined) => config?.looks.some((look) => look.id === lookId);
   const state: SessionState = {
     ...saved,
-    lookId: [saved.lookId, options.defaultLook].find(known) ?? config.looks[0]?.id,
+    lookId: [saved.lookId, options.defaultLook].find(known) ?? config?.looks[0]?.id,
+    aspectRatio: aspectRatios.includes(saved.aspectRatio) ? saved.aspectRatio : aspectRatios[0]!,
   };
 
   const setState = useCallback(
-    (update: (state: SessionState) => SessionState) => store.update(sessionId, update),
+    (update: (state: SessionState) => SessionState) => store?.update(sessionId, update),
     [store, sessionId],
   );
   const patch = useCallback((change: Partial<SessionState>) => setState((s) => ({ ...s, ...change })), [setState]);
 
   const current = currentVersion(state);
   const approved = state.versions.find((shot) => shot.id === state.approvedId)?.variant?.result;
-  const { maxVariants } = config.limits;
+  const maxVariants = config?.limits.maxVariants ?? 8;
 
-  useEffect(() => () => URL.revokeObjectURL(previewUrl.current ?? ""), []);
+  useEffect(() => {
+    const urls = previews.current;
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
 
   const choosePhoto = async (file: File) => {
-    setError(null);
-    if (!ACCEPTED.includes(file.type)) return setError(fail(new ApiError("unsupported-image")));
-    const run = ++uploadRun.current;
-    URL.revokeObjectURL(previewUrl.current ?? "");
-    previewUrl.current = URL.createObjectURL(file);
-    setUpload({ previewUrl: previewUrl.current });
+    if (!store) return;
+    setLocal({ error: null });
+    if (!ACCEPTED.includes(file.type)) return setLocal({ error: fail(new ApiError("unsupported-image")) });
+    const previewUrl = URL.createObjectURL(file);
+    URL.revokeObjectURL(previews.current.get(sessionId) ?? "");
+    previews.current.set(sessionId, previewUrl);
+    // Bei zwei Fotos kurz hintereinander zählt nur das letzte
+    const isLatest = () => previews.current.get(sessionId) === previewUrl;
+    setLocal({ upload: { previewUrl } });
     try {
       const photoAssetId = await api.upload(file);
-      if (run !== uploadRun.current) return;
-      const session = store.get(sessionId);
+      if (!isLatest()) return;
       const isOpen = store.getSnapshot().openId === sessionId;
-      if (session && session.state.versions.length === 0) {
+      if (store.get(sessionId)?.state.versions.length === 0) {
         setState((s) => ({ ...s, photoAssetId, withoutPhoto: false, text: s.withoutPhoto ? "" : s.text }));
       } else {
         // Zu diesem Durchlauf gibt es schon Bilder. Das neue Foto bekommt einen eigenen, damit sie erhalten bleiben
         store.create({ photoAssetId, lookId: state.lookId, aspectRatio: state.aspectRatio }, isOpen);
       }
     } catch (reason) {
-      if (run === uploadRun.current) setError(fail(reason));
+      if (isLatest()) setLocal({ error: fail(reason) });
     } finally {
-      if (run === uploadRun.current) setUpload(null);
+      if (isLatest()) setLocal({ upload: null });
     }
   };
 
@@ -92,23 +128,23 @@ export function useWizard(options: {
 
   /** Startet einen Job und meldet, ob er angenommen wurde. */
   const submit = async (request: Parameters<typeof api.start>[0], accept: (job: ImagesJob) => void) => {
-    setSubmitting(true);
-    setError(null);
+    if (!store) return false;
+    setLocal({ submitting: true, error: null });
     try {
       const job = await api.start(request);
       accept(job);
       return true;
     } catch (reason) {
-      setError(fail(reason));
+      setLocal({ error: fail(reason) });
       return false;
     } finally {
-      setSubmitting(false);
+      setLocal({ submitting: false });
     }
   };
 
   const addVersion = (text: string) => (job: ImagesJob) => {
     const shot: Shot = { ...newShot(text), jobId: job.id, index: 0, variant: { status: "running", step: "generating" } };
-    store.started(sessionId, (s) => ({ ...s, step: 2, versions: [...s.versions, shot], currentId: shot.id }));
+    store?.started(sessionId, (s) => ({ ...s, step: 2, versions: [...s.versions, shot], currentId: shot.id }));
   };
 
   const propose = () =>
@@ -163,7 +199,7 @@ export function useWizard(options: {
     return submit(
       { ...common(), task: "variants", baseAssetId: approved.assetId, texts: shots.map((shot) => shot.text.trim()) },
       (job) =>
-        store.started(sessionId, (s) => ({
+        store?.started(sessionId, (s) => ({
           ...s,
           shots: s.shots.map((shot) => {
             const index = positions.get(shot.id);
@@ -181,7 +217,7 @@ export function useWizard(options: {
     return submit(
       { ...common(), task: "crop", aspectRatio: ratio, baseAssetId: base.assetId, crop: frame, texts: [""] },
       (job) =>
-        store.started(sessionId, (s) => ({
+        store?.started(sessionId, (s) => ({
           ...s,
           shots: [
             ...s.shots,
@@ -204,7 +240,7 @@ export function useWizard(options: {
     return submit(
       { ...common(), task: "crop", aspectRatio: crop.ratio, baseAssetId: crop.baseAssetId, crop: crop.frame, texts: [""] },
       (job) =>
-        store.started(sessionId, (s) => ({
+        store?.started(sessionId, (s) => ({
           ...s,
           shots: s.shots.map((other) =>
             other.id === shot.id
@@ -215,15 +251,29 @@ export function useWizard(options: {
     );
   };
 
+  /** Übergibt Bilder an den Host. */
+  const finish = async (results: StudioResult[]) => {
+    if (!store || results.length === 0) return;
+    setLocal({ finishing: true });
+    try {
+      await onSelect(results.map((result) => ({ ...result, url: api.absolute(result.url) })));
+      patch({ takenOver: true });
+      // Wer schon woanders weiterarbeitet, soll die Bestätigung nicht später vorfinden
+      if (store.getSnapshot().openId === sessionId) setLocal({ finished: results.length });
+    } catch {
+      // Der Host meldet seinen Fehler selbst. Die Auswahl bleibt stehen.
+    } finally {
+      setLocal({ finishing: false });
+    }
+  };
+
   return {
-    api,
-    config,
+    ...local,
     state,
     patch,
-    upload,
-    error,
-    clearError: () => setError(null),
-    submitting,
+    clearError: () => setLocal({ error: null }),
+    finish,
+    backToImages: () => setLocal({ finished: 0 }),
     current,
     approved,
     maxVariants,
@@ -254,10 +304,6 @@ export function useWizard(options: {
     results: [approved, ...state.shots.map((shot) => shot.variant?.result)].filter(
       (result): result is StudioResult => result !== undefined,
     ),
-    /** Merkt sich, dass die Bilder beim Host angekommen sind. */
-    markTakenOver: () => patch({ takenOver: true }),
-    startOver: () => store.create(),
+    reset: () => store?.create(),
   };
 }
-
-export type Wizard = ReturnType<typeof useWizard>;

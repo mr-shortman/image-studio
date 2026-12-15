@@ -1,0 +1,221 @@
+import {
+  ASPECT_RATIOS,
+  type AspectRatio,
+  type CropFrame,
+  type CropRatio,
+  type Locale,
+  type PreviewWidth,
+  type Review,
+  type SessionState,
+  type Shot,
+  type Step,
+  type StudioConfig,
+  type StudioResult,
+} from "../contract/index.js";
+import type { StudioErrorCode } from "./api.js";
+import type { SessionList } from "./session-store.js";
+import { mergeText, override, strings, type StudioText, type Strings } from "./strings.js";
+import { useSessions } from "./useSessions.js";
+import { useWizard } from "./useWizard.js";
+
+export type StudioFeatures = {
+  /** Symbolbilder nur nach Beschreibung erlauben. */
+  withoutPhoto: boolean;
+  /** Feld für einen besonderen Wunsch in Schritt 1. */
+  wish: boolean;
+  /** Schritt 3. Ohne ihn wird das Bild aus Schritt 2 direkt übernommen. */
+  variants: boolean;
+};
+
+export type StudioOptions = {
+  /** Adresse des Server-Handlers, z. B. "/api/image-studio". */
+  endpoint: string;
+  locale?: Locale;
+  /** Die Liste der Durchläufe zeigt nur solche mit derselben id. */
+  product?: { id?: string };
+  defaultLook?: string;
+  /** Angebotene Formate, das erste ist vorausgewählt. Bei nur einem entfällt die Auswahl. */
+  aspectRatios?: readonly AspectRatio[];
+  /** Teile des Ablaufs abschalten. Standard: alles an. */
+  features?: Partial<StudioFeatures>;
+  /** Seitenleiste mit allen Durchläufen. false blendet sie aus, es geht dann mit dem letzten Durchlauf weiter. */
+  sidebar?: boolean;
+  /** Einzelne Texte ersetzen, z. B. für die Anrede oder eine weitere Sprache. */
+  text?: StudioText;
+  /** Der Nutzer übernimmt ein oder mehrere Bilder. Ein zurückgegebenes Promise hält den Button im Ladezustand. */
+  onSelect: (results: StudioResult[]) => void | Promise<void>;
+  onError?: (error: { code: StudioErrorCode }) => void;
+};
+
+export type StudioStep = { step: Step; label: string; status: "done" | "current" | "open"; reachable: boolean };
+
+export type Studio = {
+  text: Strings;
+  locale: Locale;
+  features: StudioFeatures;
+  aspectRatios: readonly AspectRatio[];
+  /** Stimmungen und Grenzen vom Server. null, solange sie laden oder wenn loadError gesetzt ist. */
+  config: StudioConfig | null;
+  loadError: StudioErrorCode | null;
+  reload: () => void;
+
+  /** Alle Durchläufe und welcher offen ist. Alles Weitere hier unten gehört zum offenen. null, solange sie laden. */
+  sessions: SessionList | null;
+  sidebar: boolean;
+  openSession: (id: string) => void;
+  archiveSession: (id: string, archived: boolean) => void;
+  /** Lädt ältere Durchläufe nach, das Archiv auch beim ersten Öffnen. */
+  loadMoreSessions: (archived: boolean) => Promise<void>;
+
+  /** Nur lesen. Geändert wird der Zustand über die Aktionen. */
+  state: Readonly<SessionState>;
+  steps: StudioStep[];
+  /** Wechselt den Schritt, sofern er schon erreichbar ist. */
+  goTo: (step: Step) => void;
+  /** Fehler der letzten Aktion. */
+  error: StudioErrorCode | null;
+  clearError: () => void;
+  /** Ein Auftrag wird gerade abgeschickt. */
+  submitting: boolean;
+
+  /** Schritt 1: Läuft gerade ein Upload, steht hier die lokale Vorschau. */
+  upload: { previewUrl: string } | null;
+  choosePhoto: (file: File) => Promise<void>;
+  update: (change: Partial<Pick<SessionState, "lookId" | "aspectRatio" | "text" | "withoutPhoto">>) => void;
+  propose: () => Promise<boolean>;
+
+  /** Schritt 2: die angezeigte Version. */
+  current: Shot | undefined;
+  showVersion: (id: string) => void;
+  refine: (change: string) => Promise<boolean>;
+  retryVersion: () => Promise<void>;
+  /** Befund der Kontrolle als Satz und als Auftrag, ihn zu beheben. */
+  describeReview: (review: Review) => string;
+  fixReview: (review: Review) => Promise<boolean>;
+  /** Gibt die angezeigte Version frei und geht zu den Varianten. */
+  approve: () => void;
+
+  /** Schritt 3: das freigegebene Bild, geplante und entstandene Varianten stehen in state.shots. */
+  approved: StudioResult | undefined;
+  maxVariants: number;
+  addShot: (text: string) => string;
+  editShot: (id: string, text: string) => void;
+  removeShot: (id: string) => void;
+  createShots: (shots: Shot[]) => Promise<boolean>;
+  /** Schneidet ein Bild zu, als eigenes Bild in state.shots. Ragt der Rahmen hinaus, ergänzt das Modell den Rand. */
+  startCrop: (base: StudioResult, ratio: CropRatio, frame: CropFrame) => Promise<boolean>;
+  /** Wiederholt einen fehlgeschlagenen Zuschnitt. */
+  restartCrop: (shot: Shot) => Promise<boolean>;
+  /** Alle fertigen Bilder und die davon ausgewählten. */
+  results: StudioResult[];
+  chosen: StudioResult[];
+  toggle: (assetId: string) => void;
+
+  /** Übergibt Bilder an onSelect, ohne Angabe die ausgewählten. */
+  finish: (results?: StudioResult[]) => Promise<void>;
+  finishing: boolean;
+  /** Anzahl der zuletzt übernommenen Bilder, 0 während der Arbeit. */
+  finished: number;
+  backToImages: () => void;
+  /** Beginnt einen neuen Durchlauf, der bisherige bleibt in der Liste. */
+  reset: () => void;
+
+  lookUrl: (lookId: string) => string;
+  previewUrl: (assetId: string, width: PreviewWidth) => string;
+  /** Formatierte Kosten für n Bilder oder nichts, wenn der Server sie nicht zeigt. */
+  cost: (images: number) => string | undefined;
+};
+
+/** Das ganze Studio ohne Oberfläche, für Apps, die alles selbst zeichnen. */
+export function useImageStudio(options: StudioOptions): Studio {
+  const { locale = "de", sidebar = true } = options;
+  const text = mergeText(strings[locale], options.text);
+  const features = override<StudioFeatures>({ withoutPhoto: true, wish: true, variants: true }, options.features);
+  const aspectRatios = options.aspectRatios?.length ? options.aspectRatios : ASPECT_RATIOS;
+
+  const { api, config, store, list, fail, loadError, reload } = useSessions({
+    endpoint: options.endpoint,
+    productId: options.product?.id,
+    resumeLatest: !sidebar,
+    aspectRatio: aspectRatios[0]!,
+    onError: options.onError,
+  });
+  const { patch, finish, ...wizard } = useWizard({
+    api,
+    config,
+    store,
+    session: list ? store?.get(list.openId) : undefined,
+    locale,
+    defaultLook: options.defaultLook,
+    aspectRatios,
+    ideas: text.variantIdeas,
+    fail,
+    onSelect: options.onSelect,
+  });
+
+  // Ein gespeicherter Durchlauf kann aus der Zeit vor einer Abschaltung stammen
+  const state: SessionState = {
+    ...wizard.state,
+    step: features.variants || wizard.state.step < 3 ? wizard.state.step : 2,
+    withoutPhoto: features.withoutPhoto && wizard.state.withoutPhoto,
+  };
+  const chosen = wizard.results.filter((result) => state.selected.includes(result.assetId));
+  const reachable = (target: Step) =>
+    target === 1 ||
+    (target === 2 && state.versions.length > 0) ||
+    (target === 3 && features.variants && wizard.approved !== undefined);
+
+  return {
+    ...wizard,
+    text,
+    locale,
+    features,
+    aspectRatios,
+    config: config ?? null,
+    loadError,
+    reload,
+    sessions: list,
+    sidebar,
+    openSession: (id) => store?.open(id),
+    archiveSession: (id, archived) => store?.archive(id, archived),
+    loadMoreSessions: async (archived) => store?.loadMore(archived),
+    state,
+    chosen,
+    steps: text.steps.slice(0, features.variants ? 3 : 2).map((label, i) => {
+      const step = (i + 1) as Step;
+      const status = step === state.step ? "current" : step < state.step ? "done" : "open";
+      return { step, label, status, reachable: reachable(step) };
+    }),
+    goTo: (step) => {
+      if (!reachable(step)) return;
+      wizard.clearError();
+      patch({ step });
+    },
+    update: patch,
+    showVersion: (currentId) => patch({ currentId }),
+    describeReview: ({ added, missing }) =>
+      [
+        added.length ? text.reviewAdded(added.join(", ")) : "",
+        missing.length ? text.reviewMissing(missing.join(", ")) : "",
+      ]
+        .filter(Boolean)
+        .join("; "),
+    fixReview: ({ added, missing }) =>
+      wizard.refine(
+        [added.length ? text.fixAdded(added.join(", ")) : "", missing.length ? text.fixMissing(missing.join(", ")) : ""]
+          .join(" ")
+          .trim(),
+      ),
+    finish: (results = chosen) => finish(results),
+    lookUrl: api.lookUrl,
+    previewUrl: api.previewUrl,
+    cost: (images) =>
+      config?.costPerImageUsd === undefined || images === 0
+        ? undefined
+        : text.cost(
+            new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(
+              config.costPerImageUsd * images,
+            ),
+          ),
+  };
+}

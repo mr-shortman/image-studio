@@ -11,7 +11,7 @@ export function ProductImage() {
         endpoint="/api/image-studio"
         product={{ id: "adventskranz" }}
         onSelect={setImages}
-        style={{ "--is-accent": "#1f5a41", "--is-on-accent": "#fff" } as React.CSSProperties}
+        theme={{ accent: "#1f5a41", onAccent: "#fff" }}
       />
     </>
   );

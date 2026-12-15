@@ -1,128 +1,153 @@
-import { ASPECT_RATIOS, ratioOf } from "../contract/index.js";
-import { Button, FileButton, Heading, Icon, Photo, useDrop } from "./ui.js";
-import { Actions, type StepProps } from "./Wizard.js";
+import type { CSSProperties } from "react";
+import { ratioOf } from "../contract/index.js";
+import { useSlot, useStudio, useStudioComponents } from "./context.js";
+import { FileButton, useDrop } from "./ui.js";
 
-export function PhotoStep({ wizard, text, locale, cost }: StepProps) {
-  const { state, patch, upload, api, config, error, choosePhoto } = wizard;
-  const drop = useDrop((file) => void choosePhoto(file));
-  const message = error ? text.errors[error] : undefined;
+export function PhotoStep() {
+  const slot = useSlot();
+  const studio = useStudio();
+  const { Actions, Button, DropZone, FormatPicker, Heading, LookPicker, Status, TextField } = useStudioComponents();
+  const { text, state, update, upload, config, features } = studio;
+  const choosePhoto = (file: File) => void studio.choosePhoto(file);
+  const { over, ...dropHandlers } = useDrop(choosePhoto);
+  const error = studio.error ? text.errors[studio.error] : undefined;
 
   if (!state.photoAssetId && !upload && !state.withoutPhoto) {
     return (
-      <main className="body">
+      <div {...slot("body")}>
         <Heading title={text.photoTitle} lead={text.photoLead} />
-        <div className="drop" {...drop}>
-          <Icon name="photo" />
-          <p>{text.drop}</p>
-          <FileButton tone="primary" onFile={(file) => void choosePhoto(file)}>
-            {text.choosePhoto}
-          </FileButton>
-          {message && (
-            <p className="error" role="alert">
-              {message}
-            </p>
-          )}
-        </div>
-        <Button tone="quiet" className="below" onClick={() => patch({ withoutPhoto: true })}>
-          {text.withoutPhoto}
-        </Button>
-      </main>
+        <DropZone onFile={choosePhoto} error={error} />
+        {features.withoutPhoto && (
+          <Button tone="quiet" {...slot("without-photo")} onClick={() => update({ withoutPhoto: true })}>
+            {text.withoutPhoto}
+          </Button>
+        )}
+      </div>
     );
   }
 
-  const free = state.withoutPhoto && !state.photoAssetId && !upload;
+  const free = !state.photoAssetId && !upload;
   const textField = (
-    <textarea
+    <TextField
       rows={free ? 4 : 2}
-      maxLength={config.limits.maxTextLength}
+      maxLength={config!.limits.maxTextLength}
       value={state.text}
       placeholder={free ? text.describePlaceholder : text.wishPlaceholder}
-      aria-label={free ? text.describeTitle : text.wish}
-      onChange={(event) => patch({ text: event.target.value })}
+      label={free ? text.describeTitle : text.wish}
+      onChange={(value) => update({ text: value })}
     />
   );
 
   return (
     <>
-      <main className="body">
+      <div {...slot("body")}>
         <Heading title={free ? text.describeTitle : text.readyTitle} lead={free ? text.describeLead : text.readyLead} />
-        <div className="setup" {...drop}>
+        <div {...slot("setup")} {...dropHandlers}>
           {free ? (
-            <div className="describe">
+            <div {...slot("describe")}>
               {textField}
-              <Button tone="quiet" onClick={() => patch({ withoutPhoto: false, text: "" })}>
+              <Button tone="quiet" onClick={() => update({ withoutPhoto: false, text: "" })}>
                 {text.withPhoto}
               </Button>
             </div>
           ) : (
-            <figure className="source">
-              <img src={upload?.previewUrl ?? api.previewUrl(state.photoAssetId!, 1200)} alt={text.original} />
-              <figcaption>
+            <figure {...slot("source", over && "source-active")}>
+              <img
+                {...slot("source-image")}
+                src={upload?.previewUrl ?? studio.previewUrl(state.photoAssetId!, 1200)}
+                alt={text.original}
+              />
+              <figcaption {...slot("source-caption")}>
                 {upload ? (
-                  <span className="pill" role="status">
-                    {text.uploading}
-                  </span>
+                  <Status spinning={false}>{text.uploading}</Status>
                 ) : (
-                  <FileButton onFile={(file) => void choosePhoto(file)}>{text.changePhoto}</FileButton>
+                  <FileButton onFile={choosePhoto}>{text.changePhoto}</FileButton>
                 )}
               </figcaption>
             </figure>
           )}
-          <div className="choices">
-            <fieldset>
-              <legend>{text.look}</legend>
-              <div className="looks">
-                {config.looks.map((look) => (
-                  <button
-                    key={look.id}
-                    type="button"
-                    className="look"
-                    aria-pressed={state.lookId === look.id}
-                    onClick={() => patch({ lookId: look.id })}
-                  >
-                    <Photo src={api.lookUrl(look.id)} alt="" />
-                    {look.label[locale]}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>{text.format}</legend>
-              <div className="segments">
-                {ASPECT_RATIOS.map((ratio) => (
-                  <button
-                    key={ratio}
-                    type="button"
-                    aria-pressed={state.aspectRatio === ratio}
-                    onClick={() => patch({ aspectRatio: ratio })}
-                  >
-                    <i style={{ aspectRatio: ratioOf(ratio), [ratioOf(ratio) >= 1 ? "width" : "height"]: "13px" }} />
-                    {ratio}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-            {!free && (
-              <label className="field">
-                <span>
-                  {text.wish} <small>{text.optional}</small>
+          <div {...slot("choices")}>
+            <LookPicker />
+            <FormatPicker />
+            {!free && features.wish && (
+              <label {...slot("field")}>
+                <span {...slot("field-label")}>
+                  {text.wish} <small {...slot("field-hint")}>{text.optional}</small>
                 </span>
                 {textField}
               </label>
             )}
           </div>
         </div>
-      </main>
-      <Actions error={message} hint={cost(1)}>
+      </div>
+      <Actions error={error} hint={studio.cost(1)}>
         <Button
           tone="primary"
-          busy={wizard.submitting}
+          busy={studio.submitting}
           disabled={upload !== null || (free && !state.text.trim())}
-          onClick={() => void wizard.propose()}
+          onClick={() => void studio.propose()}
         >
           {text.createProposal}
         </Button>
       </Actions>
     </>
+  );
+}
+
+export function LookPicker() {
+  const slot = useSlot();
+  const { text, locale, config, state, update, lookUrl } = useStudio();
+  const { Photo } = useStudioComponents();
+  if (config!.looks.length < 2) return null;
+  return (
+    <fieldset {...slot("field")}>
+      <legend {...slot("field-label")}>{text.look}</legend>
+      <div {...slot("looks")}>
+        {config!.looks.map((look) => {
+          const selected = state.lookId === look.id;
+          return (
+            <button
+              key={look.id}
+              {...slot("look", selected && "look-selected")}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => update({ lookId: look.id })}
+            >
+              <Photo {...slot("look-image")} src={lookUrl(look.id)} alt="" />
+              {text.looks[look.id] ?? look.label[locale]}
+            </button>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
+export function FormatPicker() {
+  const slot = useSlot();
+  const { text, aspectRatios, state, update } = useStudio();
+  if (aspectRatios.length < 2) return null;
+  return (
+    <fieldset {...slot("field")}>
+      <legend {...slot("field-label")}>{text.format}</legend>
+      <div {...slot("formats")}>
+        {aspectRatios.map((ratio) => {
+          const selected = state.aspectRatio === ratio;
+          const shape: CSSProperties = { aspectRatio: ratioOf(ratio), [ratioOf(ratio) >= 1 ? "width" : "height"]: "13px" };
+          return (
+            <button
+              key={ratio}
+              {...slot("format", selected && "format-selected")}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => update({ aspectRatio: ratio })}
+            >
+              <i {...slot("format-shape")} style={shape} />
+              {ratio}
+            </button>
+          );
+        })}
+      </div>
+    </fieldset>
   );
 }

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { CROP_RATIOS, ratioOf, type CropFrame, type CropRatio, type StudioResult } from "../contract/index.js";
-import type { Strings } from "./strings.js";
-import { Button } from "./ui.js";
+import { useSlot, useStudio, useStudioComponents } from "./context.js";
 
 /**
  * Zuschnitt-Dialog. Der Rahmen steht fest, das Bild wird darunter verschoben und gezoomt.
@@ -147,44 +146,29 @@ export function cropTargetFor(result: StudioResult, known: StudioResult[]): Crop
   return { base, ratio: aspectRatio, frame: { x, y, width, height } };
 }
 
-export function CropDialog({
-  target,
-  previewUrl,
-  text,
-  error,
-  cost,
-  submitting,
-  onClose,
-  onSubmit,
-}: {
-  target: CropTarget;
-  previewUrl: string;
-  text: Strings;
-  error?: string;
-  cost: (images: number) => string | undefined;
-  submitting: boolean;
-  onClose: () => void;
-  onSubmit: (ratio: CropRatio, frame: CropFrame) => Promise<boolean>;
-}) {
+export type CropDialogProps = { target: CropTarget; onClose: () => void };
+export function CropDialog({ target, onClose }: CropDialogProps) {
+  const slot = useSlot();
+  const { text, error, cost, submitting, startCrop, previewUrl } = useStudio();
+  const { Actions, Button, Dialog } = useStudioComponents();
   const { base } = target;
   const { width: srcW, height: srcH } = base;
   const [ratio, setRatio] = useState<CropRatio>(target.ratio);
   const [view, setView] = useState<View>(() =>
     frameToView(target.frame ?? fillFrame(srcW, srcH, target.ratio), srcW, srcH, target.ratio),
   );
-  const dialog = useRef<HTMLDialogElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
+  // Als Zustand statt ref: Ein Dialog des Hosts fügt seinen Inhalt womöglich erst später ein
+  const [stage, setStage] = useState<HTMLDivElement | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{ distance: number; view: View; cx: number; cy: number } | null>(null);
   const snapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    dialog.current?.showModal();
-    stage.current?.focus();
+    stage?.focus();
     return () => {
       if (snapTimer.current) clearTimeout(snapTimer.current);
     };
-  }, []);
+  }, [stage]);
 
   /** Kanten, die nur haarscharf über das Bild ragen, rasten nach jeder Geste ein. */
   const snapSoon = () => {
@@ -198,7 +182,7 @@ export function CropDialog({
   };
 
   const units = (clientX: number, clientY: number) => {
-    const rect = stage.current!.getBoundingClientRect();
+    const rect = stage!.getBoundingClientRect();
     return { cx: (clientX - rect.left) / rect.width, cy: (clientY - rect.top) / rect.height, cw: rect.width, ch: rect.height };
   };
 
@@ -239,17 +223,16 @@ export function CropDialog({
 
   // Mausrad ist hier nicht passiv, sonst lässt sich nicht verhindern, dass die Seite mitscrollt
   useEffect(() => {
-    const element = stage.current;
-    if (!element) return;
+    if (!stage) return;
     const onWheel = (event: globalThis.WheelEvent) => {
       event.preventDefault();
       const { cx, cy } = units(event.clientX, event.clientY);
       setView((current) => zoomed(current, Math.exp(-event.deltaY * 0.0015), cx, cy, srcW, ratio));
       snapSoon();
     };
-    element.addEventListener("wheel", onWheel, { passive: false });
-    return () => element.removeEventListener("wheel", onWheel);
-  }, [ratio, srcW, srcH]);
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, [stage, ratio, srcW, srcH]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const pan = 0.02;
@@ -301,27 +284,23 @@ export function CropDialog({
     setView((current) => zoomed(current, targetZoom / current.s, 0.5, 0.5, srcW, ratio));
   };
 
-  const confirm = () => {
-    void onSubmit(ratio, {
+  const confirm = async () => {
+    const accepted = await startCrop(base, ratio, {
       x: round6(frame.x),
       y: round6(frame.y),
       width: round6(frame.width),
       height: round6(frame.height),
     });
+    if (accepted) onClose();
   };
 
   return (
-    <dialog
-      ref={dialog}
-      aria-label={text.cropTitle}
-      onClose={onClose}
-      onClick={(event) => event.target === dialog.current && onClose()}
-    >
-      <div className="crop">
+    <Dialog label={text.cropTitle} onClose={onClose}>
+      <div {...slot("crop")}>
         <div
-          className="crop-stage"
-          style={{ "--ratio": ratioOf(ratio) } as CSSProperties}
-          ref={stage}
+          {...slot("crop-stage")}
+          style={{ "--_ratio": ratioOf(ratio) } as CSSProperties}
+          ref={setStage}
           tabIndex={0}
           role="application"
           aria-label={`${text.cropTitle}. ${text.cropHint}`}
@@ -332,7 +311,8 @@ export function CropDialog({
           onPointerCancel={onPointerUp}
         >
           <img
-            src={previewUrl}
+            {...slot("crop-image")}
+            src={previewUrl(base.assetId, 1200)}
             alt=""
             draggable={false}
             style={{
@@ -342,23 +322,27 @@ export function CropDialog({
               height: `${((view.s * srcH * ratioOf(ratio)) / srcW) * 100}%`,
             }}
           />
-          {extended && <span className="crop-added">{text.cropExtended}</span>}
+          {extended && <span {...slot("crop-added")}>{text.cropExtended}</span>}
         </div>
-        <div className="crop-controls">
-          <div className="segments crop-ratios" role="group" aria-label={text.format}>
+        <div {...slot("crop-controls")}>
+          <div {...slot("formats", "crop-formats")} role="group" aria-label={text.format}>
             {CROP_RATIOS.map((candidate) => (
               <button
                 key={candidate}
+                {...slot("format", ratio === candidate && "format-selected")}
                 type="button"
                 aria-pressed={ratio === candidate}
                 onClick={() => changeRatio(candidate)}
               >
-                <i style={{ aspectRatio: ratioOf(candidate), [ratioOf(candidate) >= 1 ? "width" : "height"]: "13px" }} />
+                <i
+                  {...slot("format-shape")}
+                  style={{ aspectRatio: ratioOf(candidate), [ratioOf(candidate) >= 1 ? "width" : "height"]: "13px" }}
+                />
                 {candidate}
               </button>
             ))}
           </div>
-          <div className="crop-row">
+          <div {...slot("crop-row")}>
             <Button
               tone="quiet"
               onClick={() => setView(frameToView(fillFrame(srcW, srcH, ratio), srcW, srcH, ratio))}
@@ -371,9 +355,10 @@ export function CropDialog({
             >
               {text.cropWhole}
             </Button>
-            <label className="crop-zoom">
+            <label {...slot("crop-zoom")}>
               <span>{text.cropZoom}</span>
               <input
+                {...slot("crop-slider")}
                 type="range"
                 min={0}
                 max={1000}
@@ -383,32 +368,26 @@ export function CropDialog({
                 onKeyUp={snapSoon}
               />
             </label>
-            <span className="crop-size">
+            <span {...slot("crop-size")}>
               {out.width} × {out.height} px
             </span>
           </div>
-          {Math.max(out.width, out.height) < 800 && <p className="crop-note">{text.cropSmall}</p>}
-          {problem && (
-            <p className="error" role="alert">
-              {problem}
-            </p>
-          )}
-          {error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          )}
+          {Math.max(out.width, out.height) < 800 && <p {...slot("crop-note")}>{text.cropSmall}</p>}
         </div>
       </div>
-      <footer className="actions">
-        <Button tone="quiet" disabled={submitting} onClick={onClose}>
-          {text.close}
-        </Button>
-        <span className="spacer">{extended ? cost(1) : undefined}</span>
-        <Button tone="primary" busy={submitting} disabled={problem !== undefined} onClick={confirm}>
+      <Actions
+        error={problem ?? (error ? text.errors[error] : undefined)}
+        hint={extended ? cost(1) : undefined}
+        start={
+          <Button tone="quiet" disabled={submitting} onClick={onClose}>
+            {text.close}
+          </Button>
+        }
+      >
+        <Button tone="primary" busy={submitting} disabled={problem !== undefined} onClick={() => void confirm()}>
           {extended ? text.cropActionExtend : text.cropAction}
         </Button>
-      </footer>
-    </dialog>
+      </Actions>
+    </Dialog>
   );
 }
