@@ -1,0 +1,87 @@
+import type { Review, Task } from "../contract/index.js";
+
+type PromptInput = { task: Task; hasPhoto: boolean; text: string; rejected?: Review };
+
+/** Abgestimmt am 15.12.2026 mit echten Handyfotos und der Rückmeldung zu einem erfundenen Kranzständer. */
+const PRODUCT_RULES = `The product must stay the same individual piece as in image 1: identical flower types, colours, number and position of blooms, foliage, candles, decorations and overall shape. Keep ribbon lettering exactly as it is.
+Leave out everything in image 1 that does not belong to the product, such as furniture, benches, shoes, hands, people, signs and other products.
+
+Never invent anything that image 1 does not show. In particular no stand, easel, tripod, wire, hook, frame, vase, pot or other support, not even partly hidden behind the product or visible through an opening.
+The product rests directly on the surface by itself. A wreath or heart stands upright on its lower edge and leans slightly back against the wall; through the opening of a wreath only the plain wall is visible. A wreath with candles lies flat on the surface. A bouquet without a vase in image 1 lies on the surface.`;
+
+const PHOTO_STYLE = `Photorealistic professional shop photo, neutral white balance on the product, soft realistic contact shadow. No people, no added text.`;
+
+export function buildPrompt({ task, hasPhoto, text, rejected }: PromptInput): string {
+  const parts = hasPhoto ? withPhoto(task, text) : withoutPhoto(task, text);
+  if (rejected) {
+    const problems = [
+      ...rejected.added.map((item) => `it contained "${item}", which must not be there`),
+      ...rejected.missing.map((item) => `"${item}" was missing or replaced`),
+    ];
+    parts.push(`A previous attempt was rejected: ${problems.join("; ")}. Avoid this.`);
+  }
+  return parts.join("\n\n");
+}
+
+function withPhoto(task: Task, text: string): string[] {
+  switch (task) {
+    case "proposal":
+      return [
+        `Image 1 is a casual phone photo of a florist's product. Image 2 is an empty photo set.
+Re-photograph the product from image 1 in the set of image 2: same wall, same surface, same light direction and mood. Show the whole product centred, filling about three quarters of the frame, camera at eye level or slightly above.`,
+        PRODUCT_RULES,
+        PHOTO_STYLE,
+        ...(text ? [`Additional wish of the shop owner: ${text}`] : []),
+      ];
+    case "refine":
+      return [
+        `Image 1 is the original phone photo of a florist's product. Image 2 is the current shop photo of it.
+Edit image 2 and change only this: ${text}
+Everything else in image 2 stays exactly as it is: composition, background, light and product.`,
+        `${PRODUCT_RULES}
+The requested change takes precedence over these rules.`,
+        PHOTO_STYLE,
+      ];
+    case "variants":
+      return [
+        `Image 1 is the original phone photo of a florist's product. Image 2 is the approved shop photo of it.
+Take another photo of the same product for the same shop page, clearly different from image 2: ${text || "a different camera angle and distance"}.
+Unless requested otherwise, keep wall, surface, light and colours of image 2 so that both photos look like one series.`,
+        `${PRODUCT_RULES}
+The requested description takes precedence over these rules.`,
+        PHOTO_STYLE,
+      ];
+  }
+}
+
+function withoutPhoto(task: Task, text: string): string[] {
+  switch (task) {
+    case "proposal":
+      return [
+        `The image shows an empty photo set. Take a photo for a florist's shop in this set: same wall, same surface, same light.
+Subject: ${text}`,
+        PHOTO_STYLE,
+      ];
+    case "refine":
+      return [`Edit the image and change only this: ${text}\nEverything else stays exactly as it is.`, PHOTO_STYLE];
+    case "variants":
+      return [
+        `The image is an approved photo for a florist's shop. Take another photo of the same subject, clearly different from it: ${text || "a different camera angle and distance"}.
+Unless requested otherwise, keep wall, surface, light and colours so that both photos look like one series.`,
+        PHOTO_STYLE,
+      ];
+  }
+}
+
+export function buildReviewPrompt(wishes: string[], language: string): string {
+  return `Image 1 is the customer's original phone photo of a florist product. Image 2 is an AI-made shop photo of the same product.
+Find serious mistakes in image 2 that a shop owner would reject. Report only what you clearly see:
+- "added": physical objects in image 2 that are not part of the product in image 1, for example a stand, easel, tripod, wire frame, hook, vase, pot, person, or leftovers of the original surroundings such as bench slats or a foreign bauble. The plain wall, the surface and shadows are intended and are never mistakes.
+- "missing": clearly visible main parts of the product that are gone or replaced, for example a candle, a ribbon, a different type or colour of main flower. Parts outside the frame of a close-up are not missing.
+Ignore changes of camera angle, light, background, small leaves and tiny filler flowers.${
+    wishes.length
+      ? `\nThe shop owner asked for the following, so it is never a mistake: ${wishes.map((wish) => `"${wish}"`).join(", ")}`
+      : ""
+  }
+Describe each finding in two to four words in ${language}.`;
+}

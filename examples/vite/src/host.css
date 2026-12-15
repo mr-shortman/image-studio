@@ -1,0 +1,12 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; background: light-dark(#ededea, #101010); }
+body { margin: 0; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 48px; }
+header { margin-bottom: 20px; }
+h1 { margin: 0 0 6px; font-size: 20px; }
+header p { margin: 0; }
+.images { display: flex; gap: 8px; overflow-x: auto; }
+.images img { display: block; width: 72px; height: 72px; object-fit: cover; border-radius: 8px; }
+
+/* Absichtlich störend: Nichts davon darf im Studio ankommen. */
+button { background: hotpink !important; text-transform: uppercase; border-radius: 0 !important; }
+.stage, .body, .actions { display: none !important; }

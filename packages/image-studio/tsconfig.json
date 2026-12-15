@@ -1,0 +1,1 @@
+{ "extends": "../../tsconfig.base.json", "compilerOptions": { "types": ["node"], "isolatedDeclarations": false }, "include": ["src", "test", "tsdown.config.ts"] }

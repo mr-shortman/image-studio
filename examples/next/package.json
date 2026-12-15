@@ -1,0 +1,22 @@
+{
+  "name": "example-next",
+  "private": true,
+  "scripts": {
+    "dev": "node --env-file-if-exists=../../.env node_modules/next/dist/bin/next dev -H 127.0.0.1 -p 3100",
+    "build": "next build",
+    "start": "node --env-file-if-exists=../../.env node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3100",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "image-studio": "workspace:*",
+    "next": "^16.5.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^7.0.2"
+  }
+}

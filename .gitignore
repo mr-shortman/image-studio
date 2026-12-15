@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.studio-data/
+.env*
+!.env.example
+test-results/
+playwright-report/
+# Fotos und daraus erzeugte Bilder gehören nicht ins Repo
+example-product-images/
+eval/**/*.png
