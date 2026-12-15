@@ -1,6 +1,6 @@
 # Magic Crop: Spezifikation
 
-Stand: 15.12.2026 · Status: Entwurf, nicht umgesetzt · Ergänzt [SPEC.md](../SPEC.md)
+Stand: 15.12.2026 · Status: umgesetzt, der Vorabtest für das Ergänzen (Abschnitt 6) steht noch aus · Ergänzt [SPEC.md](../SPEC.md)
 
 ## 1. Ziel
 

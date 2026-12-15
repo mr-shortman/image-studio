@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AspectRatio,
+  CropFrame,
+  CropRatio,
   ImagesJob,
   Locale,
   StudioConfig,
@@ -11,6 +13,15 @@ import { ApiError, createApi, type StudioErrorCode } from "./api.js";
 
 export type Step = 1 | 2 | 3;
 
+/** Bei Zuschnitten: Ausgangsbild, Format und Rahmen. Dialog und Wiederholung brauchen dieselben Angaben. */
+export type ShotCrop = {
+  baseAssetId: string;
+  baseWidth: number;
+  baseHeight: number;
+  ratio: CropRatio;
+  frame: CropFrame;
+};
+
 /** Ein Bild, das entsteht oder fertig ist. jobId fehlt, solange es nur geplant ist. */
 export type Shot = {
   id: string;
@@ -18,6 +29,8 @@ export type Shot = {
   jobId?: string;
   index?: number;
   variant?: Pick<Variant, "status" | "step" | "error" | "result">;
+  /** Nur bei Zuschnitten: das Bild, das zugeschnitten wurde. */
+  crop?: ShotCrop;
 };
 
 export type WizardState = {
@@ -61,7 +74,7 @@ export function useWizard(options: {
   onError?: (error: { code: StudioErrorCode }) => void;
 }) {
   const { endpoint, locale, defaultLook, ideas } = options;
-  const storageKey = `image-studio:2:${endpoint}:${options.productId ?? ""}`;
+  const storageKey = `image-studio:3:${endpoint}:${options.productId ?? ""}`;
   const api = useMemo(() => createApi(endpoint), [endpoint]);
   const [config, setConfig] = useState<StudioConfig | null>(null);
   const [loadError, setLoadError] = useState<StudioErrorCode | null>(null);
@@ -93,15 +106,23 @@ export function useWizard(options: {
     };
     setState((s) => {
       const shots = s.shots.map(update);
-      // Frisch fertige Varianten sind vorausgewählt, abwählen geht schneller als suchen
-      const fresh = shots.flatMap((shot, i) =>
-        shot.variant?.result && !s.shots[i]?.variant?.result ? [shot.variant.result.assetId] : [],
-      );
+      // Frisch fertige Varianten sind vorausgewählt, abwählen geht schneller als suchen.
+      // Fertiger Zuschnitt: das Ausgangsbild wird abgewählt, beide Auswahlen lassen sich ändern.
+      const fresh: string[] = [];
+      const dropped: string[] = [];
+      shots.forEach((shot, i) => {
+        if (shot.variant?.result && !s.shots[i]?.variant?.result) {
+          fresh.push(shot.variant.result.assetId);
+          if (shot.crop) dropped.push(shot.crop.baseAssetId);
+        }
+      });
       return {
         ...s,
         versions: s.versions.map(update),
         shots,
-        selected: fresh.length ? [...new Set([...s.selected, ...fresh])] : s.selected,
+        selected: fresh.length
+          ? [...new Set([...s.selected.filter((id) => !dropped.includes(id)), ...fresh])]
+          : s.selected,
       };
     });
   }, []);
@@ -275,6 +296,46 @@ export function useWizard(options: {
     );
   };
 
+  /** Schneidet `base` auf `ratio` mit `frame` zuschnitt. Ob ergänzt wird, entscheidet der Server. */
+  const startCrop = (base: StudioResult, ratio: CropRatio, frame: CropFrame) => {
+    if (!approved) return Promise.resolve(false);
+    return submit(
+      { ...common(), task: "crop", aspectRatio: ratio, baseAssetId: base.assetId, crop: frame, texts: [""] },
+      (job) =>
+        setState((s) => ({
+          ...s,
+          shots: [
+            ...s.shots,
+            {
+              ...newShot(""),
+              jobId: job.id,
+              index: 0,
+              variant: { status: "running", step: "generating" },
+              crop: { baseAssetId: base.assetId, baseWidth: base.width, baseHeight: base.height, ratio, frame },
+            },
+          ],
+        })),
+    );
+  };
+
+  /** Ein fehlgeschlagener Zuschnitt wird mit denselben Angaben neu gestartet. */
+  const restartCrop = (shot: Shot) => {
+    const crop = shot.crop;
+    if (!crop) return Promise.resolve(false);
+    return submit(
+      { ...common(), task: "crop", aspectRatio: crop.ratio, baseAssetId: crop.baseAssetId, crop: crop.frame, texts: [""] },
+      (job) =>
+        setState((s) => ({
+          ...s,
+          shots: s.shots.map((other) =>
+            other.id === shot.id
+              ? { ...other, jobId: job.id, index: 0, variant: { status: "running", step: "generating" } }
+              : other,
+          ),
+        })),
+    );
+  };
+
   return {
     api,
     config,
@@ -295,6 +356,8 @@ export function useWizard(options: {
     retryVersion,
     approve,
     createShots,
+    startCrop,
+    restartCrop,
     addShot: (text: string) => {
       const shot = newShot(text);
       setState((s) => ({ ...s, shots: [...s.shots, shot] }));

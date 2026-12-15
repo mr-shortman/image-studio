@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import type { Review } from "../contract/index.js";
+import type { CropRatio, Review } from "../contract/index.js";
 import { StudioError } from "./errors.js";
 import type { ImageModel } from "./model.js";
 import { buildReviewPrompt } from "./prompts.js";
@@ -65,7 +65,7 @@ export function gemini(options: GeminiOptions): ImageModel {
     name: imageModel,
     costPerImageUsd: COST[imageSize],
 
-    async generate({ images, prompt, aspectRatio }) {
+    async generate({ images, prompt, aspectRatio }: { images: Buffer[]; prompt: string; aspectRatio: CropRatio }) {
       const result = await post<Interaction>("interactions", {
         model: imageModel,
         // Ohne diese Angabe speichert Google Fotos und Ergebnis 55 Tage

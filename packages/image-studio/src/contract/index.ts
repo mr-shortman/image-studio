@@ -1,14 +1,23 @@
 /** Gemeinsamer Vertrag zwischen Komponente und Server. Keine Laufzeit-Abhängigkeiten. */
-export const CONTRACT_VERSION = 2;
+export const CONTRACT_VERSION = 3;
 
 export const ASPECT_RATIOS = ["1:1", "4:5", "3:4", "16:9"] as const;
 export type AspectRatio = (typeof ASPECT_RATIOS)[number];
+/** Zuschnitt-Formate: die Formate aus Schritt 1 plus drei weitere, nur für den Zuschnitt. */
+export const CROP_RATIOS = [...ASPECT_RATIOS, "4:3", "3:2", "9:16"] as const;
+export type CropRatio = (typeof CROP_RATIOS)[number];
 export const LOCALES = ["de", "en"] as const;
 export type Locale = (typeof LOCALES)[number];
 
-/** proposal: erster Vorschlag. refine: ein Bild gezielt ändern. variants: weitere Bilder zum freigegebenen. */
-export const TASKS = ["proposal", "refine", "variants"] as const;
+/** proposal: erster Vorschlag. refine: ein Bild gezielt ändern. variants: weitere Bilder zum freigegebenen. crop: ein Bild zuschneiden, ggf. mit ergänztem Rand. */
+export const TASKS = ["proposal", "refine", "variants", "crop"] as const;
 export type Task = (typeof TASKS)[number];
+
+/**
+ * Ausschnitt in Anteilen des Ausgangsbildes. { x: 0, y: 0, width: 1, height: 1 } ist das ganze Bild.
+ * Werte unter 0 oder über 1 bedeuten fehlende Fläche, die das Modell ergänzt.
+ */
+export type CropFrame = { x: number; y: number; width: number; height: number };
 
 /** Vorschaugrößen, die der Server als WebP ausliefert. */
 export const PREVIEW_WIDTHS = [480, 1200] as const;
@@ -58,14 +67,16 @@ export type ImagesRequest = {
   idempotencyKey: string;
   task: Task;
   lookId: string;
-  aspectRatio: AspectRatio;
+  aspectRatio: CropRatio;
   locale: Locale;
   /** Das Produktfoto. Ohne Foto entsteht ein Symbolbild nach Beschreibung. */
   photoAssetId?: string;
-  /** Das Bild, von dem "refine" und "variants" ausgehen. */
+  /** Das Bild, von dem "refine", "variants" und "crop" ausgehen. */
   baseAssetId?: string;
   /** Ein Bild je Eintrag: Wunsch, Änderung oder Beschreibung der Variante. Darf leer sein. */
   texts: string[];
+  /** Nur für task "crop": der Ausschnitt. Ob ergänzt wird, entscheidet der Server anhand des Rahmens. */
+  crop?: CropFrame;
 };
 
 /** Was die automatische Kontrolle gegenüber dem Foto bemängelt. */
@@ -74,12 +85,14 @@ export type Review = { added: string[]; missing: string[] };
 export type Recipe = {
   task: Task;
   look: { id: string; version: number };
-  aspectRatio: AspectRatio;
+  aspectRatio: CropRatio;
   model: string;
   /** Alle Wünsche des Nutzers, die zu diesem Bild geführt haben. */
   texts: string[];
   photoAssetId?: string;
   baseAssetId?: string;
+  /** Nur bei task "crop": der verwendete Rahmen und ob das Modell den Rand ergänzt hat. */
+  crop?: CropFrame & { extended: boolean };
 };
 
 export type StudioResult = {
@@ -96,7 +109,8 @@ export type StudioResult = {
   recipe: Recipe;
 };
 
-export type VariantStep = "generating" | "checking" | "correcting";
+/** "cropping": reiner Zuschnitt ohne Modellaufruf. */
+export type VariantStep = "generating" | "checking" | "correcting" | "cropping";
 export type Variant = {
   index: number;
   text: string;

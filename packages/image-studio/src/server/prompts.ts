@@ -1,6 +1,7 @@
 import type { Review, Task } from "../contract/index.js";
 
 type PromptInput = { task: Task; hasPhoto: boolean; text: string; rejected?: Review };
+type ExtendInput = { hasPhoto: boolean; rejected?: Review; seam?: boolean };
 
 /** Abgestimmt am 15.12.2026 mit echten Handyfotos und der Rückmeldung zu einem erfundenen Kranzständer. */
 const PRODUCT_RULES = `The product must stay the same individual piece as in image 1: identical flower types, colours, number and position of blooms, foliage, candles, decorations and overall shape. Keep ribbon lettering exactly as it is.
@@ -25,6 +26,9 @@ export function buildPrompt({ task, hasPhoto, text, rejected }: PromptInput): st
 
 function withPhoto(task: Task, text: string): string[] {
   switch (task) {
+    case "crop":
+      // Der Zuschnitt mit Ergänzung nutzt buildExtendPrompt
+      throw new Error("buildPrompt: crop erwartet buildExtendPrompt");
     case "proposal":
       return [
         `Image 1 is a casual phone photo of a florist's product. Image 2 is an empty photo set.
@@ -56,6 +60,9 @@ The requested description takes precedence over these rules.`,
 
 function withoutPhoto(task: Task, text: string): string[] {
   switch (task) {
+    case "crop":
+      // Der Zuschnitt mit Ergänzung nutzt buildExtendPrompt
+      throw new Error("buildPrompt: crop erwartet buildExtendPrompt");
     case "proposal":
       return [
         `The image shows an empty photo set. Take a photo for a florist's shop in this set: same wall, same surface, same light.
@@ -71,6 +78,31 @@ Unless requested otherwise, keep wall, surface, light and colours so that both p
         PHOTO_STYLE,
       ];
   }
+}
+
+/** Auftrag zum Fortsetzen für "crop", wenn der Rahmen über das Bild hinausragt (Weg B). */
+export function buildExtendPrompt({ hasPhoto, rejected, seam }: ExtendInput): string {
+  const task = hasPhoto
+    ? `Image 1 is the original phone photo of a florist's product, it is the template for the product. Image 2 is a shop photo whose edges are missing: the photo part on the left shows the existing image, the grey area shows what is missing.
+Continue only the grey area of image 2: the same wall, the same surface, the same light and colours as in the photo part. If the product is cut off at an edge of the photo part, continue the product as it appears in image 1.`
+    : `Image 1 is a shop photo whose edges are missing: the photo part shows the existing image, the grey area shows what is missing.
+Continue only the grey area of image 1: the same wall, the same surface, the same light and colours as in the photo part. Continue any cut-off part of the subject consistently.`;
+  const parts = [
+    task,
+    `Never add new objects, no stand, vase, pot, person, text or decoration that the photo part or image 1 does not show. The photo part itself must not change: do not redraw, move or recolour anything in it.`,
+    PHOTO_STYLE,
+  ];
+  if (seam) {
+    parts.push(`A previous attempt had a visible edge where the continued area met the photo part. Match the colour, grain and light of the existing image exactly at that boundary.`);
+  }
+  if (rejected) {
+    const problems = [
+      ...rejected.added.map((item) => `it contained "${item}", which must not be there`),
+      ...rejected.missing.map((item) => `"${item}" was missing or replaced`),
+    ];
+    parts.push(`A previous attempt was rejected: ${problems.join("; ")}. Avoid this.`);
+  }
+  return parts.join("\n\n");
 }
 
 export function buildReviewPrompt(wishes: string[], language: string): string {

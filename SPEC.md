@@ -27,6 +27,10 @@ Ein Wizard mit drei Schritten. Jeder Schritt stellt eine Frage und hat genau ein
 - Während ein Bild entsteht, steht die Kulisse schon da. Angezeigt wird der echte Arbeitsschritt, kein erfundener Prozentwert.
 - Erreichte Schritte sind anklickbar. Nach dem Neuladen geht es an derselben Stelle weiter, laufende Bilder inklusive.
 - Fehlgeschlagene Bilder werden einzeln wiederholt.
+- Fertige Bilder lassen sich zuschneiden (Button auf jeder Kachel und in der Großansicht): sieben Formate, Ausschnitt per Ziehen, Mausrad, Pinch oder Regler.
+  Liegt der Rahmen im Bild, wird ohne Modell zugeschnitten und ist das kostenlos. Ragt er hinaus, schreibt das Modell nur die fehlenden Ränder fort
+  (gleiche Wand, gleiche Fläche, gleiches Licht, keine neuen Gegenstände); der originale Bildteil kommt mit weichem Übergang darüber und bleibt
+  außerhalb davon unverändert. Das Ergebnis erscheint als eigene Kachel, das Ausgangsbild bleibt erhalten.
 
 ## 3. Qualität
 
@@ -74,6 +78,8 @@ Direkt über die Gemini API, ohne Zwischenhändler und dessen Aufladegebühr.
 |---|---|---|
 | Bild, 1K (1024 px) | `gemini-nano-banana-3` | ca. 0,05 |
 | Kontrolle | `gemini-3.8-flash` | ca. 0,003 (ab 1.1.2027 laut Preisliste doppelt) |
+| Zuschneiden (Rahmen im Bild) | kein Modell | 0 |
+| Rand ergänzen | `gemini-nano-banana-3` | ca. 0,05, mit Korrektur ca. 0,11 |
 
 - Typisch pro Produkt: 1 Vorschlag, 1 Änderung, 4 Varianten = ca. 0,32 $. Eine automatische Korrektur kostet ein weiteres Bild.
 - Dauer: rund 25 Sekunden pro Bild, vier Varianten zusammen rund 37 Sekunden.
@@ -95,7 +101,7 @@ Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (14 KB gepackt) und `ima
 | GET | `/config` | Stimmungen, Grenzen, Kosten |
 | GET | `/looks/:id` | Bild der Kulisse |
 | POST, PUT | `/uploads`, `/uploads/:id` | Foto hochladen |
-| POST | `/jobs` | `proposal`, `refine` oder `variants` starten |
+| POST | `/jobs` | `proposal`, `refine`, `variants` oder `crop` starten |
 | GET | `/jobs/:id` | Stand aller Bilder eines Auftrags |
 | GET | `/assets/:id?w=480` | Bild, optional als leichte WebP-Vorschau (480 oder 1200 px) |
 
@@ -117,6 +123,8 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 
 ## 8. Offen
 
+- Unterstützt `gemini-nano-banana-3` alle sieben Zuschnitt-Formate (1:1, 4:5, 3:4, 16:9, 4:3, 3:2, 9:16)? Sonst nächstliegendes Format erzeugen und zuschneiden.
+  Grenzwert und Breite des Übergangs beim Ergänzen sowie 1K oder 2K klärt der Vorabtest in [features/spec.md](features/spec.md).
 - Mehr Rohfotos testen, möglichst mit dem fertigen Handbild desselben Produkts
 - IPTC-Kennzeichnung und WebP für die fertigen Bilder
 - Automatisches Löschen per Lifecycle-Regel am Bucket, direkter Upload zu R2 ungetestet
@@ -130,3 +138,4 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 | 15.12.2026 | Cloudflare R2 als Speicher, Gemini direkt statt OpenRouter |
 | 15.12.2026 | KI darf das Produkt neu zeichnen, weil die bisherigen Shopbilder so entstanden sind |
 | 15.12.2026 | Wizard statt Werkzeugoberfläche. Freisteller, KI-Szene und Maskeneditor sind entfallen, der alte Stand liegt in `~/gitp/image-studio-vor-wizard.tar.gz` |
+| 15.12.2026 | Magic Crop: Zuschneiden bleibt bei `POST /jobs` (Vertrag Version 3). Im Bild wird ohne Modell zugeschnitten; bei fehlender Fläche ergänzt das Modell nur den grauen Rand, der originale Bildteil kommt mit ~24 px Übergang darüber. Zusätzliche Formate (4:3, 3:2, 9:16) nur für `crop` |
