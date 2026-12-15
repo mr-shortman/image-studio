@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { CropDialog, type CropDialogProps } from "./CropDialog.js";
 import { FormatPicker, LookPicker, PhotoStep } from "./PhotoStep.js";
-import { ProposalStep, RefineForm, Stage, Versions } from "./ProposalStep.js";
+import { ProposalStep, RefineForm, Stage, Versions, Waiting } from "./ProposalStep.js";
 import { Sidebar, type SidebarProps } from "./Sidebar.js";
 import { Lightbox, PendingTile, PlannedTile, ResultTile, VariantsStep } from "./VariantsStep.js";
 import type { LightboxProps, PendingTileProps, PlannedTileProps, ResultTileProps } from "./VariantsStep.js";
@@ -43,6 +43,8 @@ export type StudioComponents = {
   // Schritt 2
   ProposalStep: ComponentType;
   Stage: ComponentType;
+  /** Neben dem Bild, solange es entsteht. */
+  Waiting: ComponentType;
   RefineForm: ComponentType;
   Versions: ComponentType;
 
@@ -78,6 +80,7 @@ export const defaultComponents: StudioComponents = {
   FormatPicker,
   ProposalStep,
   Stage,
+  Waiting,
   RefineForm,
   Versions,
   VariantsStep,

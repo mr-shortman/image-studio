@@ -1,23 +1,28 @@
-import { useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import { isPlanned, isRunning, ratioOf, type Shot, type StudioResult } from "../contract/index.js";
 import { useSlot, useStudio, useStudioComponents } from "./context.js";
 import { cropTargetFor, type CropTarget } from "./CropDialog.js";
+import { Presence, preload, useGlide, useSettled } from "./motion.js";
 
 export function VariantsStep() {
   const slot = useSlot();
   const studio = useStudio();
-  const { Actions, Button, CropDialog, Heading, Icon, Lightbox, PendingTile, PlannedTile, ResultTile, Suggestions } =
+  const { Actions, Button, CropDialog, Heading, Icon, Lightbox, ResultTile, Suggestions } =
     useStudioComponents();
   const { text, state, approved, chosen, config, cost } = studio;
   const [large, setLarge] = useState<StudioResult | null>(null);
   const [cropTarget, setCropTarget] = useState<CropTarget | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
+  const grid = useRef<HTMLUListElement>(null);
+  useGlide(grid);
 
   if (!approved) return null;
   const planned = state.shots.filter(isPlanned);
   const started = state.shots.some((shot) => !isPlanned(shot));
   const unusedIdeas = text.variantIdeas.filter((idea) => !state.shots.some((shot) => shot.text === idea));
   const full = planned.length >= studio.maxVariants;
+  const progress = progressOf(state.shots);
+  const lead = !started ? text.planLead : progress ? text.variantsProgress(progress.done, progress.total) : text.pickLead;
 
   const openCrop = (result: StudioResult) => {
     // Ein Fehler aus einer früheren Aktion gehört nicht in den Dialog
@@ -30,8 +35,8 @@ export function VariantsStep() {
   return (
     <>
       <div {...slot("body")}>
-        <Heading title={started ? text.pickTitle : text.planTitle} lead={started ? text.pickLead : text.planLead} />
-        <ul {...slot("grid")} style={{ "--_ratio": ratioOf(state.aspectRatio) } as CSSProperties}>
+        <Heading title={started ? text.pickTitle : text.planTitle} lead={lead} />
+        <ul {...slot("grid")} ref={grid} style={{ "--_ratio": ratioOf(state.aspectRatio) } as CSSProperties}>
           <li {...slot("grid-item")}>
             <ResultTile
               result={approved}
@@ -40,25 +45,11 @@ export function VariantsStep() {
               onCrop={() => openCrop(approved)}
             />
           </li>
-          {state.shots.map((shot) => {
-            const result = shot.variant?.result;
-            return (
-              <li key={shot.id} {...slot("grid-item")}>
-                {result ? (
-                  <ResultTile
-                    result={result}
-                    label={shot.crop?.ratio ?? (shot.text || text.anyVariant)}
-                    onEnlarge={() => setLarge(result)}
-                    onCrop={() => openCrop(result)}
-                  />
-                ) : isPlanned(shot) ? (
-                  <PlannedTile shot={shot} autoFocus={focusId === shot.id} />
-                ) : (
-                  <PendingTile shot={shot} />
-                )}
-              </li>
-            );
-          })}
+          {state.shots.map((shot) => (
+            <li key={shot.id} {...slot("grid-item")}>
+              <ShotTile shot={shot} autoFocus={focusId === shot.id} onEnlarge={setLarge} onCrop={openCrop} />
+            </li>
+          ))}
           <li {...slot("grid-item")}>
             <button
               {...slot("tile", "tile-add")}
@@ -100,28 +91,82 @@ export function VariantsStep() {
           </Button>
         )}
       </Actions>
-      {large && <Lightbox result={large} onClose={() => setLarge(null)} onCrop={() => openCrop(large)} />}
-      {cropTarget && (
-        <CropDialog
-          target={cropTarget}
-          onClose={() => {
-            setCropTarget(null);
-            studio.clearError();
-          }}
-        />
-      )}
+      {/* Reihenfolge zählt: Die Großansicht schließt, bevor der Zuschnitt öffnet. So kehrt der Fokus danach zur Kachel zurück */}
+      <Presence>
+        {large && <Lightbox result={large} onClose={() => setLarge(null)} onCrop={() => openCrop(large)} />}
+      </Presence>
+      <Presence>
+        {cropTarget && (
+          <CropDialog
+            target={cropTarget}
+            onClose={() => {
+              setCropTarget(null);
+              studio.clearError();
+            }}
+          />
+        )}
+      </Presence>
     </>
   );
 }
 
-export type ResultTileProps = { result: StudioResult; label: string; onEnlarge: () => void; onCrop: () => void };
-export function ResultTile({ result, label, onEnlarge, onCrop }: ResultTileProps) {
+/** Wie viele Bilder der laufenden Aufträge schon fertig sind. Nichts, wenn nur eines oder keines entsteht. */
+function progressOf(shots: readonly Shot[]): { done: number; total: number } | undefined {
+  const running = shots.filter(isRunning);
+  const jobs = new Set(running.flatMap((shot) => shot.jobId ?? []));
+  const total = shots.filter((shot) => isRunning(shot) || (shot.jobId !== undefined && jobs.has(shot.jobId))).length;
+  return running.length > 0 && total > 1 ? { done: total - running.length, total } : undefined;
+}
+
+/** Was unter einem Bild zu sehen ist, solange es entsteht. */
+const sourceOf = (shot: Shot, approved: StudioResult) => shot.crop?.baseAssetId ?? approved.assetId;
+
+/** Eine Kachel von der Idee bis zum Bild. Das fertige Bild löst die Vorlage erst ab, wenn es geladen ist. */
+function ShotTile(props: {
+  shot: Shot;
+  autoFocus: boolean;
+  onEnlarge: (result: StudioResult) => void;
+  onCrop: (result: StudioResult) => void;
+}) {
+  const { text, approved, previewUrl } = useStudio();
+  const { PendingTile, PlannedTile, ResultTile } = useStudioComponents();
+  const finished = props.shot.variant?.result;
+  const shot = useSettled(props.shot, finished && previewUrl(finished.assetId, 480));
+  const [pendingAtStart] = useState(!finished);
+  const result = shot.variant?.result;
+  if (result) {
+    return (
+      <ResultTile
+        result={result}
+        label={shot.crop?.ratio ?? (shot.text || text.anyVariant)}
+        placeholder={pendingAtStart ? previewUrl(sourceOf(shot, approved!), 480) : undefined}
+        onEnlarge={() => props.onEnlarge(result)}
+        onCrop={() => props.onCrop(result)}
+      />
+    );
+  }
+  return isPlanned(shot) ? <PlannedTile shot={shot} autoFocus={props.autoFocus} /> : <PendingTile shot={shot} />;
+}
+
+export type ResultTileProps = {
+  result: StudioResult;
+  label: string;
+  /** Vorlage, über der das gerade fertige Bild aufblendet. */
+  placeholder?: string;
+  onEnlarge: () => void;
+  onCrop: () => void;
+};
+export function ResultTile({ result, label, placeholder, onEnlarge, onCrop }: ResultTileProps) {
   const slot = useSlot();
   const { text, state, toggle, previewUrl, describeReview } = useStudio();
   const { Icon, Photo } = useStudioComponents();
   const selected = state.selected.includes(result.assetId);
+  // Großansicht und Zuschnitt zeigen das größere Bild. Es lädt schon, wenn der Zeiger auf die Kachel kommt
+  const prepare = () => void preload(previewUrl(result.assetId, 1200));
   return (
     <div
+      onPointerEnter={prepare}
+      onFocus={prepare}
       {...slot("tile", selected && "tile-selected")}
       // Zuschnitte haben ihr eigenes Format
       style={{ "--_ratio": result.width / result.height } as CSSProperties}
@@ -133,7 +178,8 @@ export function ResultTile({ result, label, onEnlarge, onCrop }: ResultTileProps
         aria-label={label}
         onClick={() => toggle(result.assetId)}
       >
-        <Photo {...slot("tile-image")} src={previewUrl(result.assetId, 480)} alt="" />
+        {placeholder && <img {...slot("tile-image")} src={placeholder} alt="" />}
+        <Photo {...slot("tile-image", placeholder && "revealed")} src={previewUrl(result.assetId, 480)} alt="" />
         <span {...slot("tile-tick")}>{selected && <Icon name="check" />}</span>
       </button>
       <span {...slot("tile-corners")}>
@@ -205,12 +251,16 @@ export function PendingTile({ shot }: PendingTileProps) {
   const { Button, Icon, Status } = useStudioComponents();
   const running = isRunning(shot);
   return (
-    <div {...slot("tile", "tile-pending")}>
-      <span {...slot("tile-frame")}>
+    <div
+      {...slot("tile", "tile-pending")}
+      // Ein Zuschnitt hat schon beim Entstehen sein eigenes Format, sonst spränge die Kachel am Ende
+      style={shot.crop && ({ "--_ratio": ratioOf(shot.crop.ratio) } as CSSProperties)}
+    >
+      <span {...slot("tile-frame", running && "working")}>
         <img
           {...slot("tile-image", "waiting", !running && "waiting-still")}
           // Beim Zuschnitt steht das Ausgangsbild darunter, nicht das freigegebene Bild
-          src={previewUrl(shot.crop?.baseAssetId ?? approved!.assetId, 480)}
+          src={previewUrl(sourceOf(shot, approved!), 480)}
           alt=""
         />
         {running ? (

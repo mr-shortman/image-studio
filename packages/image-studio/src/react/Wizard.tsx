@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useSlot, useStudio, useStudioComponents } from "./context.js";
+import { Presence, prefersReducedMotion } from "./motion.js";
 
 export function Wizard() {
   const { config, loadError, sidebar, sessions } = useStudio();
@@ -16,13 +17,48 @@ export function Wizard() {
 function Run() {
   const { finished, state } = useStudio();
   const { Layout, Done, PhotoStep, ProposalStep, VariantsStep } = useStudioComponents();
-  if (finished > 0) return <Done />;
+  if (finished > 0) {
+    return (
+      <View key="done" place={4}>
+        <Done />
+      </View>
+    );
+  }
   return (
     <Layout>
-      {state.step === 1 && <PhotoStep />}
-      {state.step === 2 && <ProposalStep />}
-      {state.step === 3 && <VariantsStep />}
+      <View place={state.step}>
+        {state.step === 1 && <PhotoStep />}
+        {state.step === 2 && <ProposalStep />}
+        {state.step === 3 && <VariantsStep />}
+      </View>
     </Layout>
+  );
+}
+
+/**
+ * Rahmen um den Inhalt eines Schritts. Beim Wechsel kommt der neue von der Seite, in die es geht, der Anfang rückt ins
+ * Bild und die Überschrift bekommt den Fokus. Sonst stünde man auf schmalen Seiten mitten im neuen Schritt.
+ */
+function View({ place, children }: { place: number; children: ReactNode }) {
+  const slot = useSlot();
+  const view = useRef<HTMLDivElement>(null);
+  const [trail, setTrail] = useState({ place, direction: 0 });
+  if (trail.place !== place) setTrail({ place, direction: place > trail.place ? 1 : -1 });
+  // Die Bestätigung am Ende hat ihren eigenen Rahmen und ist immer ein Wechsel
+  const moved = trail.direction !== 0 || place === 4;
+  useEffect(() => {
+    const element = view.current;
+    if (!moved || !element) return;
+    element.querySelector<HTMLElement>("[part~=heading-title]")?.focus({ preventScroll: true });
+    const root = element.closest("[part~=root]");
+    if (root && root.getBoundingClientRect().top < 0) {
+      root.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    }
+  }, [place, moved]);
+  return (
+    <div key={place} ref={view} {...slot("view")} style={{ "--_direction": trail.direction } as CSSProperties}>
+      {children}
+    </div>
   );
 }
 
@@ -51,17 +87,19 @@ function WithSidebar({ children }: { children: ReactNode }) {
           {children}
         </div>
       </div>
-      {drawer && (
-        <Dialog label={text.runs} onClose={close}>
-          <div {...slot("drawer")}>
-            <Button tone="quiet" onClick={close}>
-              <Icon name="close" />
-              {text.close}
-            </Button>
-            <Sidebar onNavigate={close} />
-          </div>
-        </Dialog>
-      )}
+      <Presence>
+        {drawer && (
+          <Dialog label={text.runs} onClose={close}>
+            <div {...slot("drawer")}>
+              <Button tone="quiet" onClick={close}>
+                <Icon name="close" />
+                {text.close}
+              </Button>
+              <Sidebar onNavigate={close} />
+            </div>
+          </Dialog>
+        )}
+      </Presence>
     </>
   );
 }
@@ -77,8 +115,30 @@ export function Layout({ children }: { children: ReactNode }) {
   );
 }
 
+/** Umriss des ersten Schritts, damit nach dem Laden nichts springt. Erscheint erst, wenn es spürbar dauert. */
 export function Loading() {
-  return <div {...useSlot()("message")} aria-busy="true" />;
+  const slot = useSlot();
+  const { sidebar } = useStudio();
+  const body = (
+    <div {...slot("skeleton")} aria-busy="true">
+      <span {...slot("skeleton-item", "skeleton-steps")} />
+      <span {...slot("skeleton-item", "skeleton-title")} />
+      <span {...slot("skeleton-item", "skeleton-block")} />
+    </div>
+  );
+  if (!sidebar) return body;
+  return (
+    <div {...slot("frame")}>
+      <div {...slot("sidebar")}>
+        <div {...slot("skeleton", "skeleton-runs")}>
+          {[0, 1, 2, 3].map((row) => (
+            <span key={row} {...slot("skeleton-item", "skeleton-run")} />
+          ))}
+        </div>
+      </div>
+      <div {...slot("pane")}>{body}</div>
+    </div>
+  );
 }
 
 export function LoadError() {

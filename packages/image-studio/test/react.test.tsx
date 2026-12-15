@@ -214,8 +214,117 @@ test("Zuschneiden startet einen Auftrag im offenen Durchlauf und zeigt ihn als e
   await click("[part~=dialog] [part~=button-primary]", "Zuschneiden");
 
   expect(bodies).toMatchObject([{ task: "crop", baseAssetId: "bild", aspectRatio: "16:9", sessionId: ID, texts: [""] }]);
-  expect(studio.querySelector("[part~=crop-stage]")).toBeNull();
+  // Der Dialog ist zu, sein Inhalt blendet noch aus
+  expect(studio.querySelector("dialog[open]")).toBeNull();
   expect(studio.querySelector("[part~=tile-pending] [part~=tile-label]")?.textContent).toBe("16:9");
+});
+
+/** Beantwortet POST /jobs erst auf Zuruf, damit der Moment davor sichtbar wird. */
+const holdJobs = () => {
+  const bodies: Record<string, unknown>[] = [];
+  let answer!: (response: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/uploads")) {
+        return Response.json({ assetId: "neu", upload: { url: "/api/uploads/neu", method: "PUT", headers: {} } });
+      }
+      if (!String(url).includes("/jobs")) return Response.json(config);
+      if (init?.method !== "POST") return new Promise<Response>(() => {});
+      bodies.push(JSON.parse(String(init.body)));
+      return new Promise<Response>((resolve) => (answer = resolve));
+    }),
+  );
+  const job = { id: "job", status: "running", variants: [{ index: 0, text: "", status: "running" }] };
+  return {
+    bodies,
+    accept: () => act(async () => answer(Response.json(job))),
+    reject: () => act(async () => answer(Response.json({ error: "busy" }, { status: 503 }))),
+  };
+};
+const renderHook = async () => {
+  const seen = {} as { studio: Studio };
+  const Probe = () => {
+    seen.studio = useImageStudio(props);
+    return null;
+  };
+  await act(async () => root.render(<Probe />));
+  return seen;
+};
+
+test("Eine Änderung ist sofort zu sehen und wird bei Ablehnung zurückgenommen", async () => {
+  saveSession({});
+  const jobs = holdJobs();
+  const seen = await renderHook();
+  await act(async () => void seen.studio.refine("heller"));
+  expect(seen.studio.current).toMatchObject({ text: "heller", variant: { status: "running" } });
+  // Bis der Server zugesagt hat, gibt es keinen anderen Schritt und keinen zweiten Auftrag
+  expect(seen.studio.steps.map(({ reachable }) => reachable)).toEqual([false, true, false]);
+  await act(async () => void seen.studio.propose());
+  expect(jobs.bodies).toHaveLength(1);
+
+  await jobs.reject();
+  expect(seen.studio.current?.id).toBe("v1");
+  expect([seen.studio.error, seen.studio.submitting, seen.studio.state.versions.length]).toEqual(["busy", false, 1]);
+
+  await act(async () => void seen.studio.refine("heller"));
+  const shown = seen.studio.current!.id;
+  await jobs.accept();
+  expect(seen.studio.current).toMatchObject({ id: shown, jobId: "job", text: "heller" });
+  expect(seen.studio.state.versions).toHaveLength(2);
+});
+
+test("Geplante Varianten gelten nach einer Ablehnung wieder als geplant", async () => {
+  const shots = [{ id: "s1", text: "Nah" }, { id: "s2", text: "Dunkel" }];
+  saveSession({ step: 3, approvedId: "v1", shots });
+  const jobs = holdJobs();
+  const seen = await renderHook();
+  await act(async () => void seen.studio.createShots(shots));
+  expect(seen.studio.state.shots.map(({ variant }) => variant?.status)).toEqual(["running", "running"]);
+  await jobs.reject();
+  expect(seen.studio.state.shots).toEqual(shots);
+});
+
+test("Der Vorschlag lässt sich schon während des Hochladens erstellen", async () => {
+  const requests: { upload: { onprogress?: (event: unknown) => void }; status: number; onload?: () => void }[] = [];
+  vi.stubGlobal(
+    "XMLHttpRequest",
+    class {
+      upload = {};
+      status = 0;
+      responseText = "";
+      open() {}
+      setRequestHeader() {}
+      send() {
+        requests.push(this);
+      }
+    },
+  );
+  const jobs = holdJobs();
+  const seen = await renderHook();
+  await act(async () => void seen.studio.choosePhoto(new File(["x"], "foto.jpg", { type: "image/jpeg" })));
+  await act(async () => requests[0]!.upload.onprogress!({ lengthComputable: true, loaded: 1, total: 4 }));
+  expect(seen.studio.upload?.progress).toBe(0.25);
+
+  await act(async () => void seen.studio.propose());
+  expect([seen.studio.state.step, jobs.bodies.length]).toEqual([2, 0]);
+  await act(async () => {
+    requests[0]!.status = 204;
+    requests[0]!.onload!();
+  });
+  expect(jobs.bodies).toMatchObject([{ task: "proposal", photoAssetId: "neu" }]);
+  await jobs.accept();
+  expect(seen.studio.state).toMatchObject({ step: 2, photoAssetId: "neu", versions: [{ jobId: "job" }] });
+
+  // Scheitert der Upload, geht es mit der Meldung zurück zu Schritt 1
+  await act(async () => seen.studio.reset());
+  await act(async () => void seen.studio.choosePhoto(new File(["x"], "foto.jpg", { type: "image/jpeg" })));
+  await act(async () => void seen.studio.propose());
+  await act(async () => {
+    requests[1]!.status = 500;
+    requests[1]!.onload!();
+  });
+  expect([seen.studio.state.step, seen.studio.error, jobs.bodies.length]).toEqual([1, "internal", 1]);
 });
 
 test("Lässt sich auf dem Server rendern", () => {

@@ -110,6 +110,7 @@ Von wenig nach viel. Alles lässt sich kombinieren, und `pnpm dev` zeigt jede St
 - Ohne `colorScheme` folgen Hell und Dunkel dem `color-scheme` der App. Schaltet sie nur eine Klasse um, `colorScheme` mitgeben.
 - Alle Texte stehen in [strings.ts](packages/image-studio/src/react/strings.ts). `locale` bleibt `"de"` oder `"en"` und bestimmt auch die Sprache der Bildkontrolle.
 - Ohne `variants` wird das Bild aus Schritt 2 direkt übernommen.
+- Hinweise während der Wartezeit stehen in `text.waitingTips`, die angekündigte Dauer in `text.creatingLead`. Den Bereich ersetzt `components.Waiting`.
 - Das Studio füllt eine vorgegebene Höhe aus, z. B. `style={{ height: "100%" }}`. Die Mindesthöhe regelt `theme.minHeight`.
 
 ### Einzelne Elemente

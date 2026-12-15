@@ -25,6 +25,52 @@ const OFFLINE_POLL_MS = 5000;
 
 export type Api = ReturnType<typeof createApi>;
 
+/**
+ * Wartet bis zur nächsten Abfrage. Browser bremsen Timer in Tabs im Hintergrund stark aus. Wer zurückkommt oder wieder
+ * Verbindung hat, soll den neuen Stand deshalb sofort sehen.
+ */
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", done);
+      document.removeEventListener("visibilitychange", onVisibility);
+      resolve();
+    };
+    const onVisibility = () => !document.hidden && done();
+    const timer = setTimeout(done, ms);
+    window.addEventListener("online", done);
+    document.addEventListener("visibilitychange", onVisibility);
+  });
+}
+
+/** XMLHttpRequest, weil fetch den Fortschritt beim Hochladen nicht meldet. */
+function sendFile(
+  url: string,
+  options: { method: string; headers: Record<string, string>; body: Blob; onProgress: (share: number) => void },
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open(options.method, url);
+    for (const [name, value] of Object.entries(options.headers)) request.setRequestHeader(name, value);
+    request.upload.onprogress = ({ lengthComputable, loaded, total }) => {
+      if (lengthComputable && total > 0) options.onProgress(loaded / total);
+    };
+    request.onerror = request.onabort = request.ontimeout = () => reject(new ApiError("offline"));
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300) return resolve();
+      let code: ErrorCode = "internal";
+      try {
+        code = (JSON.parse(request.responseText) as { error?: ErrorCode }).error ?? code;
+      } catch {
+        // Der Speicher antwortet nicht unbedingt mit JSON
+      }
+      reject(new ApiError(code));
+    };
+    request.send(options.body);
+  });
+}
+
 export function createApi(endpoint: string) {
   const root = endpoint.replace(/\/+$/, "");
 
@@ -68,10 +114,11 @@ export function createApi(endpoint: string) {
     /** keepalive: Die Anfrage geht auch dann noch raus, wenn der Nutzer die Seite gerade schließt. */
     saveSession: (id: string, session: SessionWrite, keepalive: boolean) =>
       write<{ updatedAt: number }>("PUT", `/sessions/${id}`, session, keepalive),
-    async upload(file: Blob): Promise<string> {
+    /** Meldet über onProgress den Anteil, der schon übertragen ist (0 bis 1). */
+    async upload(file: Blob, onProgress: (share: number) => void): Promise<string> {
       const ticket = await write<UploadTicket>("POST", "/uploads", { contentType: file.type, size: file.size });
       const { url, method, headers } = ticket.upload;
-      await send(absolute(url), { method, headers, body: file });
+      await sendFile(absolute(url), { method, headers, body: file, onProgress });
       return ticket.assetId;
     },
     /**
@@ -89,7 +136,7 @@ export function createApi(endpoint: string) {
           if (!(error instanceof ApiError) || error.code !== "offline") throw error;
           wait = OFFLINE_POLL_MS;
         }
-        await new Promise((done) => setTimeout(done, wait));
+        await pause(wait);
         signal.throwIfAborted();
       }
     },

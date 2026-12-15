@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { currentVersion, statusOf, type Locale, type Session, type SessionState } from "../contract/index.js";
 import { useSlot, useStudio, useStudioComponents } from "./context.js";
+import { useGlide } from "./motion.js";
 
 export type SidebarProps = {
   /** Nach jeder Auswahl, damit sich die Schublade auf schmalen Seiten schließt. */
@@ -22,13 +23,7 @@ export function Sidebar({ onNavigate }: SidebarProps) {
     const group = session.archivedAt !== null ? "archived" : statusOf(session.state) === "working" ? "working" : "waiting";
     groups[group].push(session);
   }
-  const rows = (sessions: Session[]) => (
-    <ul {...slot("run-items")}>
-      {sessions.map((session) => (
-        <Row key={session.id} session={session} onNavigate={onNavigate} />
-      ))}
-    </ul>
-  );
+  const rows = (sessions: Session[]) => <Rows sessions={sessions} onNavigate={onNavigate} />;
 
   return (
     <nav {...slot("runs")} aria-label={text.runs}>
@@ -132,6 +127,19 @@ function MoreButton({ archived }: { archived: boolean }) {
     >
       {state === "failed" ? text.retry : text.showOlder}
     </Button>
+  );
+}
+
+function Rows({ sessions, onNavigate }: SidebarProps & { sessions: Session[] }) {
+  const slot = useSlot();
+  const list = useRef<HTMLUListElement>(null);
+  useGlide(list);
+  return (
+    <ul {...slot("run-items")} ref={list}>
+      {sessions.map((session) => (
+        <Row key={session.id} session={session} onNavigate={onNavigate} />
+      ))}
+    </ul>
   );
 }
 

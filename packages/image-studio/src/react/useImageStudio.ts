@@ -78,10 +78,11 @@ export type Studio = {
   /** Ein Auftrag wird gerade abgeschickt. */
   submitting: boolean;
 
-  /** Schritt 1: Läuft gerade ein Upload, steht hier die lokale Vorschau. */
-  upload: { previewUrl: string } | null;
+  /** Schritt 1: Läuft gerade ein Upload, stehen hier die lokale Vorschau und der übertragene Anteil (0 bis 1). */
+  upload: { previewUrl: string; progress: number } | null;
   choosePhoto: (file: File) => Promise<void>;
   update: (change: Partial<Pick<SessionState, "lookId" | "aspectRatio" | "text" | "withoutPhoto">>) => void;
+  /** Geht auch, während das Foto noch hochlädt. */
   propose: () => Promise<boolean>;
 
   /** Schritt 2: die angezeigte Version. */
@@ -140,7 +141,7 @@ export function useImageStudio(options: StudioOptions): Studio {
     aspectRatio: aspectRatios[0]!,
     onError: options.onError,
   });
-  const { patch, finish, ...wizard } = useWizard({
+  const { patch, finish, pending, ...wizard } = useWizard({
     api,
     config,
     store,
@@ -161,9 +162,11 @@ export function useImageStudio(options: StudioOptions): Studio {
   };
   const chosen = wizard.results.filter((result) => state.selected.includes(result.assetId));
   const reachable = (target: Step) =>
-    target === 1 ||
-    (target === 2 && state.versions.length > 0) ||
-    (target === 3 && features.variants && wizard.approved !== undefined);
+    target === state.step ||
+    (!pending &&
+      (target === 1 ||
+        (target === 2 && state.versions.length > 0) ||
+        (target === 3 && features.variants && wizard.approved !== undefined)));
 
   return {
     ...wizard,

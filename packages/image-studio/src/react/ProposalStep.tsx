@@ -1,23 +1,38 @@
-import { useId, useState, type CSSProperties } from "react";
-import { isRunning, ratioOf } from "../contract/index.js";
+import { useEffect, useId, useState, type CSSProperties } from "react";
+import { isRunning, ratioOf, type Shot } from "../contract/index.js";
 import { useSlot, useStudio, useStudioComponents } from "./context.js";
+import { preload, useSettled } from "./motion.js";
 import type { Studio } from "./useImageStudio.js";
 
-/** Das Bild, aus dem die gezeigte Version entstanden ist. */
-const previousResult = ({ state, current }: Studio) =>
-  current && state.versions[state.versions.indexOf(current) - 1]?.variant?.result;
+const TIP_MS = 6500;
+/** Länger als jedes Aufblenden in styles.ts. */
+const REVEAL_MS = 1000;
+/** Ab hier stimmt die angekündigte Dauer nicht mehr. */
+const LONG_WAIT_MS = 40_000;
+
+/** Das Bild, aus dem eine Version entstanden ist. */
+const previousResult = ({ state }: Studio, shot: Shot) =>
+  state.versions[state.versions.findIndex(({ id }) => id === shot.id) - 1]?.variant?.result;
+
+/** Die gezeigte Version. Eine fertige löst die vorige erst ab, wenn ihr Bild geladen ist. */
+function useShownVersion(): Shot | undefined {
+  const { current, previewUrl } = useStudio();
+  const result = current?.variant?.result;
+  return useSettled(current, result && previewUrl(result.assetId, 1200));
+}
 
 export function ProposalStep() {
   const slot = useSlot();
   const studio = useStudio();
-  const { Actions, Button, Heading, RefineForm, Stage, Versions } = useStudioComponents();
-  const { text, current, submitting, finishing, config, features } = studio;
+  const { Actions, Button, Heading, RefineForm, Stage, Versions, Waiting } = useStudioComponents();
+  const { text, submitting, finishing, config, features } = studio;
+  const current = useShownVersion();
   if (!current) return null;
 
   const running = isRunning(current);
   const result = current.variant?.result;
   const heading = running
-    ? { title: previousResult(studio) ? text.changingTitle : text.creatingTitle, lead: text.creatingLead }
+    ? { title: previousResult(studio, current) ? text.changingTitle : text.creatingTitle, lead: text.creatingLead }
     : result
       ? { title: text.proposalTitle, lead: text.proposalLead }
       : { title: text.failedTitle, lead: text.errors[current.variant?.error ?? "internal"] };
@@ -27,31 +42,34 @@ export function ProposalStep() {
       <div {...slot("body")}>
         <Heading {...heading} />
         <div {...slot("editor")}>
-          <Stage key={current.id} />
-          {/* Während ein Bild entsteht, bleibt die Spalte stehen, damit nichts springt */}
-          <div {...slot("side", !result && "side-idle")} inert={!result}>
-            {result?.review && (
-              <div {...slot("notice")} role="alert">
-                <p {...slot("notice-text")}>
-                  <strong {...slot("notice-label")}>{text.reviewNotice}</strong> {studio.describeReview(result.review)}
-                </p>
-                <Button busy={submitting} onClick={() => void studio.fixReview(result.review!)}>
-                  {text.fix}
+          <Stage />
+          <div {...slot("side-frame")}>
+            {/* Während ein Bild entsteht, behält die Spalte unsichtbar ihren Platz, damit nichts springt */}
+            <div {...slot("side", !result && "side-idle", running && "side-hidden")} inert={!result}>
+              {result?.review && (
+                <div {...slot("notice")} role="alert">
+                  <p {...slot("notice-text")}>
+                    <strong {...slot("notice-label")}>{text.reviewNotice}</strong> {studio.describeReview(result.review)}
+                  </p>
+                  <Button busy={submitting} onClick={() => void studio.fixReview(result.review!)}>
+                    {text.fix}
+                  </Button>
+                </div>
+              )}
+              <RefineForm />
+              <Versions />
+              {features.variants && (
+                <Button
+                  tone="quiet"
+                  {...slot("use-only")}
+                  busy={finishing}
+                  onClick={() => result && void studio.finish([result])}
+                >
+                  {text.useOnly}
                 </Button>
-              </div>
-            )}
-            <RefineForm />
-            <Versions />
-            {features.variants && (
-              <Button
-                tone="quiet"
-                {...slot("use-only")}
-                busy={finishing}
-                onClick={() => result && void studio.finish([result])}
-              >
-                {text.useOnly}
-              </Button>
-            )}
+              )}
+            </div>
+            {running && <Waiting key={current.id} />}
           </div>
         </div>
       </div>
@@ -59,7 +77,7 @@ export function ProposalStep() {
         error={studio.error ? text.errors[studio.error] : undefined}
         hint={config!.demo ? text.demo : !result && !running ? studio.cost(1) : undefined}
         start={
-          <Button tone="quiet" onClick={() => studio.goTo(1)}>
+          <Button tone="quiet" disabled={running && submitting} onClick={() => studio.goTo(1)}>
             {text.back}
           </Button>
         }
@@ -84,51 +102,145 @@ export function ProposalStep() {
   );
 }
 
-/** Das Bild der gezeigten Version, umschaltbar auf das eigene Foto. */
+/** fresh: gerade fertig geworden. Bleibt am Bild, sonst blendete es ein zweites Mal auf. */
+type Layer = { key: number; scene: Scene; fresh: boolean };
+type Scene = { src: string; alt: string; kind: "waiting" | "failed" | "result" | "photo" };
+
+/** Das Bild der gezeigten Version, umschaltbar auf das eigene Foto. Jedes neue Bild blendet über dem vorigen auf. */
 export function Stage() {
   const slot = useSlot();
   const studio = useStudio();
   const { Photo, Status } = useStudioComponents();
-  const [showPhoto, setShowPhoto] = useState(false);
-  const { text, state, current, previewUrl } = studio;
+  const { text, state, upload, previewUrl } = studio;
   const { photoAssetId } = state;
-  if (!current) return null;
+  const version = useShownVersion();
+  const result = version?.variant?.result;
+  /** Die Version, bei der gerade das eigene Foto zu sehen ist. Eine andere beginnt wieder mit dem Ergebnis. */
+  const [comparedId, setComparedId] = useState<string | null>(null);
+  const comparing = result !== undefined && photoAssetId !== undefined && comparedId === version?.id;
 
-  const running = isRunning(current);
-  const result = current.variant?.result;
-  const previous = previousResult(studio);
+  // Der Vergleich ist die häufigste Aktion hier, das Foto soll dann schon da sein
+  const photoUrl = photoAssetId && previewUrl(photoAssetId, 1200);
+  const finished = result !== undefined;
+  useEffect(() => {
+    if (finished && photoUrl) void preload(photoUrl);
+  }, [finished, photoUrl]);
+
+  const target = ((): Scene | undefined => {
+    if (!version) return undefined;
+    if (comparing) return { src: photoUrl!, alt: text.original, kind: "photo" };
+    if (result) return { src: previewUrl(result.assetId, 1200), alt: version.text || text.approved, kind: "result" };
+    // Die leere Kulisse oder das letzte Bild steht schon da, das neue blendet darüber auf
+    const previous = previousResult(studio, version);
+    const src = previous ? previewUrl(previous.assetId, 1200) : studio.lookUrl(state.lookId!);
+    return { src, alt: "", kind: isRunning(version) ? "waiting" : "failed" };
+  })();
+  const scene = useSettled(target, comparing ? photoUrl : undefined);
+  const layers = useLayers(scene);
+  if (!scene || !version) return null;
+
+  const thumb = upload?.previewUrl ?? (photoAssetId && previewUrl(photoAssetId, 480));
+  const waiting = scene.kind === "waiting";
   return (
-    <div {...slot("stage")} style={{ "--_ratio": ratioOf(state.aspectRatio) } as CSSProperties}>
-      {result ? (
-        <>
+    <div {...slot("stage", waiting && "working")} style={{ "--_ratio": ratioOf(state.aspectRatio) } as CSSProperties}>
+      {layers.map(({ key, fresh, scene: { src, alt, kind } }, i) => {
+        const top = i === layers.length - 1;
+        return (
           <Photo
-            key={showPhoto ? "photo" : result.assetId}
-            {...slot("stage-image", showPhoto && "stage-image-contained")}
-            src={previewUrl(showPhoto ? photoAssetId! : result.assetId, 1200)}
-            alt={showPhoto ? text.original : current.text || text.approved}
+            key={key}
+            {...slot(
+              "stage-image",
+              kind === "photo" && "stage-image-contained",
+              (kind === "waiting" || kind === "failed") && "waiting",
+              kind === "failed" && "waiting-still",
+              fresh && "revealed",
+            )}
+            src={src}
+            alt={top ? alt : ""}
           />
-          {photoAssetId && (
-            <button
-              {...slot("compare")}
-              type="button"
-              aria-pressed={showPhoto}
-              aria-label={showPhoto ? text.showResult : text.showPhoto}
-              onClick={() => setShowPhoto(!showPhoto)}
-            >
-              <img {...slot("compare-image")} src={previewUrl(showPhoto ? result.assetId : photoAssetId, 480)} alt="" />
-              <span {...slot("compare-label")}>{showPhoto ? text.showResult : text.original}</span>
-            </button>
-          )}
-        </>
-      ) : (
-        // Die leere Kulisse oder das letzte Bild steht schon da, das neue blendet darin auf
-        <img
-          {...slot("stage-image", "waiting", !running && "waiting-still")}
-          src={previous ? previewUrl(previous.assetId, 1200) : studio.lookUrl(state.lookId!)}
-          alt=""
-        />
+        );
+      })}
+      {thumb &&
+        (result ? (
+          <button
+            {...slot("compare")}
+            type="button"
+            aria-pressed={comparing}
+            aria-label={comparing ? text.showResult : text.showPhoto}
+            onClick={() => setComparedId(comparing ? null : version.id)}
+          >
+            <img {...slot("compare-image")} src={comparing ? previewUrl(result.assetId, 480) : thumb} alt="" />
+            <span {...slot("compare-label")}>{comparing ? text.showResult : text.original}</span>
+          </button>
+        ) : (
+          <span {...slot("compare", "compare-idle")}>
+            <img {...slot("compare-image")} src={thumb} alt="" />
+            <span {...slot("compare-label")}>{text.original}</span>
+          </span>
+        ))}
+      {waiting && <Status>{upload ? text.uploading : text.working[version.variant?.step ?? "generating"]}</Status>}
+    </div>
+  );
+}
+
+/** Das gezeigte Bild und darunter das vorige, damit beim Wechsel nie die leere Fläche durchscheint. */
+function useLayers(scene: Scene | undefined): Layer[] {
+  const [layers, setLayers] = useState<Layer[]>(scene ? [{ key: 0, scene, fresh: false }] : []);
+  const top = layers.at(-1);
+  // Ist das obere aufgeblendet, wird das untere nicht mehr gebraucht
+  useEffect(() => {
+    if (layers.length < 2) return;
+    const timer = setTimeout(() => setLayers((all) => all.slice(-1)), REVEAL_MS);
+    return () => clearTimeout(timer);
+  }, [top?.key]);
+  if (!scene) return layers;
+  if (top?.scene.src !== scene.src) {
+    const fresh = scene.kind === "result" && top?.scene.kind === "waiting";
+    const next = [...(top ? [top] : []), { key: (top?.key ?? 0) + 1, scene, fresh }];
+    setLayers(next);
+    return next;
+  }
+  if (top.scene.kind !== scene.kind || top.scene.alt !== scene.alt) {
+    setLayers([...layers.slice(0, -1), { ...top, scene }]);
+  }
+  return layers;
+}
+
+/** Füllt die Wartezeit: was gerade geändert wird, was danach geht und ein Weg, sofort weiterzuarbeiten. */
+export function Waiting() {
+  const slot = useSlot();
+  const studio = useStudio();
+  const { text, current, sidebar, submitting } = studio;
+  const { Button, Icon } = useStudioComponents();
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => setElapsed(Date.now() - started), TIP_MS);
+    return () => clearInterval(timer);
+  }, []);
+  if (!current) return null;
+  const tips = text.waitingTips;
+  const tip = elapsed >= LONG_WAIT_MS ? text.waitingLong : tips[Math.floor(elapsed / TIP_MS) % tips.length];
+  const wish = previousResult(studio, current) && current.text;
+  return (
+    <div {...slot("wait")}>
+      {wish && (
+        <p {...slot("wait-wish")}>
+          <small {...slot("wait-wish-label")}>{text.waitingWish}</small>
+          {wish}
+        </p>
       )}
-      {running && <Status>{text.working[current.variant?.step ?? "generating"]}</Status>}
+      {tip && (
+        <p key={tip} {...slot("wait-tip")}>
+          {tip}
+        </p>
+      )}
+      {sidebar && (
+        <Button {...slot("wait-next")} disabled={submitting} onClick={studio.reset}>
+          <Icon name="plus" />
+          {text.startNext}
+        </Button>
+      )}
     </div>
   );
 }
@@ -187,6 +299,7 @@ export function Versions() {
             aria-label={text.version(i + 1)}
             title={shot.text || text.version(i + 1)}
             aria-pressed={shot === current}
+            onPointerEnter={() => void preload(previewUrl(shot.variant!.result!.assetId, 1200))}
             onClick={() => showVersion(shot.id)}
           >
             <img {...slot("version-image")} src={previewUrl(shot.variant!.result!.assetId, 480)} alt="" />

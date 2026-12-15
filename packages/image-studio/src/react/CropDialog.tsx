@@ -157,6 +157,8 @@ export function CropDialog({ target, onClose }: CropDialogProps) {
   const [view, setView] = useState<View>(() =>
     frameToView(target.frame ?? fillFrame(srcW, srcH, target.ratio), srcW, srcH, target.ratio),
   );
+  /** Sprünge gleiten. Beim Ziehen, Zoomen und Formatwechsel muss das Bild sofort folgen. */
+  const [gliding, setGliding] = useState(false);
   // Als Zustand statt ref: Ein Dialog des Hosts fügt seinen Inhalt womöglich erst später ein
   const [stage, setStage] = useState<HTMLDivElement | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -174,6 +176,7 @@ export function CropDialog({ target, onClose }: CropDialogProps) {
   const snapSoon = () => {
     if (snapTimer.current) clearTimeout(snapTimer.current);
     snapTimer.current = setTimeout(() => {
+      setGliding(true);
       setView((current) => {
         const snapped = snapFrame(viewToFrame(current, srcW, srcH, ratio));
         return frameToView(snapped, srcW, srcH, ratio);
@@ -188,6 +191,7 @@ export function CropDialog({ target, onClose }: CropDialogProps) {
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
+    setGliding(false);
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
@@ -226,6 +230,7 @@ export function CropDialog({ target, onClose }: CropDialogProps) {
     if (!stage) return;
     const onWheel = (event: globalThis.WheelEvent) => {
       event.preventDefault();
+      setGliding(false);
       const { cx, cy } = units(event.clientX, event.clientY);
       setView((current) => zoomed(current, Math.exp(-event.deltaY * 0.0015), cx, cy, srcW, ratio));
       snapSoon();
@@ -236,6 +241,7 @@ export function CropDialog({ target, onClose }: CropDialogProps) {
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const pan = 0.02;
+    setGliding(true);
     // Jede Taste verlängert die Wartezeit, damit das Einrasten nicht gegen die Pfeiltasten arbeitet
     snapSoon();
     const zoom = event.key === "+" || event.key === "=" ? 1.1 : event.key === "-" || event.key === "_" ? 1 / 1.1 : 0;
@@ -260,6 +266,7 @@ export function CropDialog({ target, onClose }: CropDialogProps) {
   const changeRatio = (next: CropRatio) => {
     // Ein noch ausstehendes Einrasten würde mit dem alten Format rechnen
     if (snapTimer.current) clearTimeout(snapTimer.current);
+    setGliding(false);
     setRatio(next);
     // Startzustand nach jedem Formatwechsel ist „Füllen“
     setView(frameToView(fillFrame(srcW, srcH, next), srcW, srcH, next));
@@ -280,8 +287,14 @@ export function CropDialog({ target, onClose }: CropDialogProps) {
     Math.min(1000, Math.round((1000 * Math.log(view.s / SLIDER_MIN)) / Math.log(maxZoom(srcW, ratio) / SLIDER_MIN))),
   );
   const onSlider = (value: number) => {
+    setGliding(false);
     const targetZoom = SLIDER_MIN * Math.pow(maxZoom(srcW, ratio) / SLIDER_MIN, value / 1000);
     setView((current) => zoomed(current, targetZoom / current.s, 0.5, 0.5, srcW, ratio));
+  };
+
+  const glideTo = (next: CropFrame) => {
+    setGliding(true);
+    setView(frameToView(next, srcW, srcH, ratio));
   };
 
   const confirm = async () => {
@@ -311,7 +324,7 @@ export function CropDialog({ target, onClose }: CropDialogProps) {
           onPointerCancel={onPointerUp}
         >
           <img
-            {...slot("crop-image")}
+            {...slot("crop-image", gliding && "crop-image-gliding")}
             src={previewUrl(base.assetId, 1200)}
             alt=""
             draggable={false}
@@ -345,13 +358,13 @@ export function CropDialog({ target, onClose }: CropDialogProps) {
           <div {...slot("crop-row")}>
             <Button
               tone="quiet"
-              onClick={() => setView(frameToView(fillFrame(srcW, srcH, ratio), srcW, srcH, ratio))}
+              onClick={() => glideTo(fillFrame(srcW, srcH, ratio))}
             >
               {text.cropFill}
             </Button>
             <Button
               tone="quiet"
-              onClick={() => setView(frameToView(snapFrame(wholeFrame(srcW, srcH, ratio)), srcW, srcH, ratio))}
+              onClick={() => glideTo(snapFrame(wholeFrame(srcW, srcH, ratio)))}
             >
               {text.cropWhole}
             </Button>

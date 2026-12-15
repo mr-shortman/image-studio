@@ -25,6 +25,10 @@ Ein Wizard mit drei Schritten. Jeder Schritt stellt eine Frage und hat genau ein
 
 - Die Hauptaktion steht immer unten rechts und sagt, was passiert („4 Varianten erstellen“), auf Wunsch des Hosts mit Kosten.
 - Während ein Bild entsteht, steht die Kulisse schon da. Angezeigt wird der echte Arbeitsschritt, kein erfundener Prozentwert.
+- Jeder Klick wirkt sofort: Der nächste Schritt steht schon da, während der Server den Auftrag noch annimmt. Lehnt er ab, geht es mit Meldung zurück.
+- „Vorschlag erstellen“ geht schon während des Hochladens. Der Upload zeigt den echten Fortschritt, mehrere Varianten die Zahl der fertigen Bilder.
+- Ein fertiges Bild löst die Vorlage erst ab, wenn es geladen ist. Es gibt nie eine leere Fläche dazwischen.
+- Wer im System weniger Bewegung eingestellt hat, bekommt alles ohne Animationen.
 - Erreichte Schritte sind anklickbar. Nach dem Neuladen geht es an derselben Stelle weiter, laufende Bilder inklusive.
 - Ein neues Foto beginnt einen neuen Durchlauf, sobald es zum alten schon Bilder gibt.
 - Fehlgeschlagene Bilder werden einzeln wiederholt.

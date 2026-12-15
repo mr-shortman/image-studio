@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { ratioOf } from "../contract/index.js";
 import { useSlot, useStudio, useStudioComponents } from "./context.js";
+import { useSettled } from "./motion.js";
 import { FileButton, useDrop } from "./ui.js";
 
 export function PhotoStep() {
@@ -11,6 +12,10 @@ export function PhotoStep() {
   const choosePhoto = (file: File) => void studio.choosePhoto(file);
   const { over, ...dropHandlers } = useDrop(choosePhoto);
   const error = studio.error ? text.errors[studio.error] : undefined;
+  // Nach dem Hochladen bleibt die lokale Vorschau stehen, bis die vom Server geladen ist
+  const photo = upload?.previewUrl ?? (state.photoAssetId && studio.previewUrl(state.photoAssetId, 1200));
+  const source = useSettled(photo, upload ? undefined : photo) ?? photo;
+  const percent = Math.round((upload?.progress ?? 0) * 100);
 
   if (!state.photoAssetId && !upload && !state.withoutPhoto) {
     return (
@@ -52,14 +57,20 @@ export function PhotoStep() {
             </div>
           ) : (
             <figure {...slot("source", over && "source-active")}>
-              <img
-                {...slot("source-image")}
-                src={upload?.previewUrl ?? studio.previewUrl(state.photoAssetId!, 1200)}
-                alt={text.original}
-              />
+              <img {...slot("source-image")} src={source} alt={text.original} />
+              {upload && (
+                <span {...slot("source-progress")}>
+                  <span {...slot("source-progress-bar")} style={{ scale: `${upload.progress} 1` }} />
+                </span>
+              )}
               <figcaption {...slot("source-caption")}>
                 {upload ? (
-                  <Status spinning={false}>{text.uploading}</Status>
+                  <>
+                    <Status>{text.uploading}</Status>
+                    <span {...slot("source-percent")} aria-hidden="true">
+                      {percent} %
+                    </span>
+                  </>
                 ) : (
                   <FileButton onFile={choosePhoto}>{text.changePhoto}</FileButton>
                 )}
@@ -84,7 +95,8 @@ export function PhotoStep() {
         <Button
           tone="primary"
           busy={studio.submitting}
-          disabled={upload !== null || (free && !state.text.trim())}
+          // Gibt es hier schon Bilder, bekommt das neue Foto nach dem Hochladen einen eigenen Durchlauf
+          disabled={(upload !== null && state.versions.length > 0) || (free && !state.text.trim())}
           onClick={() => void studio.propose()}
         >
           {text.createProposal}
@@ -113,7 +125,9 @@ export function LookPicker() {
               aria-pressed={selected}
               onClick={() => update({ lookId: look.id })}
             >
-              <Photo {...slot("look-image")} src={lookUrl(look.id)} alt="" />
+              <span {...slot("look-frame")}>
+                <Photo {...slot("look-image")} src={lookUrl(look.id)} alt="" />
+              </span>
               {text.looks[look.id] ?? look.label[locale]}
             </button>
           );
@@ -130,7 +144,11 @@ export function FormatPicker() {
   return (
     <fieldset {...slot("field")}>
       <legend {...slot("field-label")}>{text.format}</legend>
-      <div {...slot("formats")}>
+      <div
+        {...slot("formats")}
+        style={{ "--_count": aspectRatios.length, "--_index": aspectRatios.indexOf(state.aspectRatio) } as CSSProperties}
+      >
+        <i {...slot("format-thumb")} />
         {aspectRatios.map((ratio) => {
           const selected = state.aspectRatio === ratio;
           const shape: CSSProperties = { aspectRatio: ratioOf(ratio), [ratioOf(ratio) >= 1 ? "width" : "height"]: "13px" };

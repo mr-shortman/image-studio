@@ -21,17 +21,47 @@ const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
 const PLANNED_AT_START = 3;
 
 const newShot = (text: string): Shot => ({ id: crypto.randomUUID(), text });
+const RUNNING = { status: "running", step: "generating" } as const;
+const runningShot = (text: string): Shot => ({ ...newShot(text), variant: RUNNING });
 
 /** Was nur diese Seite angeht und nicht gespeichert wird. */
 type Local = {
-  upload: { previewUrl: string } | null;
+  upload: { previewUrl: string; progress: number } | null;
   error: StudioErrorCode | null;
   submitting: boolean;
   finishing: boolean;
   /** Anzahl der zuletzt übernommenen Bilder, 0 während der Arbeit. */
   finished: number;
+  /** Was schon als laufend gezeigt wird, während der Server den Auftrag noch annimmt. */
+  draft: { shot: Shot; replaces?: string } | null;
+  starting: readonly string[];
 };
-const IDLE: Local = { upload: null, error: null, submitting: false, finishing: false, finished: 0 };
+const IDLE: Local = {
+  upload: null,
+  error: null,
+  submitting: false,
+  finishing: false,
+  finished: 0,
+  draft: null,
+  starting: [],
+};
+
+/**
+ * Zeigt einen Auftrag sofort nach dem Klick. Gespeichert wird er erst, wenn der Server ihn angenommen hat. Lehnt er
+ * ab, steht wieder der gespeicherte Stand da.
+ */
+function withPending(state: SessionState, { draft, starting }: Local): SessionState {
+  let next = state;
+  if (draft && !state.versions.some(({ id }) => id === draft.shot.id)) {
+    const versions = state.versions.filter(({ id }) => id !== draft.replaces);
+    next = { ...next, step: 2, versions: [...versions, draft.shot], currentId: draft.shot.id };
+  }
+  if (starting.length > 0) {
+    const shots = next.shots.map((shot) => (starting.includes(shot.id) ? { ...shot, variant: RUNNING } : shot));
+    next = { ...next, shots };
+  }
+  return next;
+}
 
 /**
  * Die Schritte des geöffneten Durchlaufs. Jede Aktion gehört zu dem Durchlauf, in dem sie begann, auch wenn der
@@ -67,14 +97,17 @@ export function useWizard(options: {
   );
   /** Die lokale Vorschau des letzten Fotos je Durchlauf. */
   const previews = useRef(new Map<string, string>());
+  /** Laufende Uploads je Durchlauf. Liefern, wo das Foto gelandet ist, oder null, wenn es nicht geklappt hat. */
+  const uploads = useRef(new Map<string, Promise<{ id: string; photoAssetId: string } | null>>());
 
   // Stimmung oder Format kann es beim Host inzwischen nicht mehr geben
   const known = (lookId: string | undefined) => config?.looks.some((look) => look.id === lookId);
-  const state: SessionState = {
+  const stored: SessionState = {
     ...saved,
     lookId: [saved.lookId, options.defaultLook].find(known) ?? config?.looks[0]?.id,
     aspectRatio: aspectRatios.includes(saved.aspectRatio) ? saved.aspectRatio : aspectRatios[0]!,
   };
+  const state = withPending(stored, local);
 
   const setState = useCallback(
     (update: (state: SessionState) => SessionState) => store?.update(sessionId, update),
@@ -91,7 +124,7 @@ export function useWizard(options: {
     return () => urls.forEach((url) => URL.revokeObjectURL(url));
   }, []);
 
-  const choosePhoto = async (file: File) => {
+  const choosePhoto = async (file: File): Promise<void> => {
     if (!store) return;
     setLocal({ error: null });
     if (!ACCEPTED.includes(file.type)) return setLocal({ error: fail(new ApiError("unsupported-image")) });
@@ -100,19 +133,30 @@ export function useWizard(options: {
     previews.current.set(sessionId, previewUrl);
     // Bei zwei Fotos kurz hintereinander zählt nur das letzte
     const isLatest = () => previews.current.get(sessionId) === previewUrl;
-    setLocal({ upload: { previewUrl } });
+    setLocal({ upload: { previewUrl, progress: 0 } });
+    const task = storePhoto(store, file, previewUrl, isLatest);
+    uploads.current.set(sessionId, task);
+    await task;
+    if (uploads.current.get(sessionId) === task) uploads.current.delete(sessionId);
+  };
+
+  const storePhoto = async (store: SessionStore, file: File, previewUrl: string, isLatest: () => boolean) => {
     try {
-      const photoAssetId = await api.upload(file);
-      if (!isLatest()) return;
+      const photoAssetId = await api.upload(file, (progress) => {
+        if (isLatest()) setLocal({ upload: { previewUrl, progress } });
+      });
+      if (!isLatest()) return null;
       const isOpen = store.getSnapshot().openId === sessionId;
       if (store.get(sessionId)?.state.versions.length === 0) {
         setState((s) => ({ ...s, photoAssetId, withoutPhoto: false, text: s.withoutPhoto ? "" : s.text }));
-      } else {
-        // Zu diesem Durchlauf gibt es schon Bilder. Das neue Foto bekommt einen eigenen, damit sie erhalten bleiben
-        store.create({ photoAssetId, lookId: state.lookId, aspectRatio: state.aspectRatio }, isOpen);
+        return { id: sessionId, photoAssetId };
       }
+      // Zu diesem Durchlauf gibt es schon Bilder. Das neue Foto bekommt einen eigenen, damit sie erhalten bleiben
+      const id = store.create({ photoAssetId, lookId: state.lookId, aspectRatio: state.aspectRatio }, isOpen);
+      return { id, photoAssetId };
     } catch (reason) {
       if (isLatest()) setLocal({ error: fail(reason) });
+      return null;
     } finally {
       if (isLatest()) setLocal({ upload: null });
     }
@@ -126,50 +170,82 @@ export function useWizard(options: {
     ...(state.photoAssetId ? { photoAssetId: state.photoAssetId } : {}),
   });
 
-  /** Startet einen Job und meldet, ob er angenommen wurde. */
-  const submit = async (request: Parameters<typeof api.start>[0], accept: (job: ImagesJob) => void) => {
+  type JobRequest = Parameters<typeof api.start>[0];
+  /**
+   * Startet einen Job und meldet, ob er angenommen wurde. `pending` ist bis dahin schon zu sehen. Liefert `request`
+   * nichts, ist die Vorbereitung gescheitert und der Fehler schon gemeldet.
+   */
+  const submit = async (
+    request: JobRequest | (() => Promise<JobRequest | null>),
+    accept: (job: ImagesJob) => void,
+    pending: Pick<Partial<Local>, "draft" | "starting"> = {},
+  ) => {
     if (!store) return false;
-    setLocal({ submitting: true, error: null });
+    setLocal({ submitting: true, error: null, ...pending });
     try {
-      const job = await api.start(request);
-      accept(job);
+      const body = typeof request === "function" ? await request() : request;
+      if (!body) return false;
+      accept(await api.start(body));
       return true;
     } catch (reason) {
       setLocal({ error: fail(reason) });
       return false;
     } finally {
-      setLocal({ submitting: false });
+      setLocal({ submitting: false, draft: null, starting: [] });
     }
   };
 
-  const addVersion = (text: string) => (job: ImagesJob) => {
-    const shot: Shot = { ...newShot(text), jobId: job.id, index: 0, variant: { status: "running", step: "generating" } };
-    store?.started(sessionId, (s) => ({ ...s, step: 2, versions: [...s.versions, shot], currentId: shot.id }));
-  };
+  const addVersion = (shot: Shot, job: ImagesJob, { id = sessionId, replaces = "" } = {}) =>
+    store?.started(id, (s) => ({
+      ...s,
+      step: 2,
+      versions: [...s.versions.filter((other) => other.id !== replaces), { ...shot, jobId: job.id, index: 0 }],
+      currentId: shot.id,
+    }));
 
-  const propose = () =>
-    submit({ ...common(), task: "proposal", texts: [state.text] }, addVersion(state.text));
+  /** Geht auch, während das Foto noch hochlädt. Der Auftrag folgt dann, sobald es da ist. */
+  const propose = () => {
+    if (local.draft) return Promise.resolve(false);
+    const shot = runningShot(state.text);
+    const upload = uploads.current.get(sessionId);
+    let id = sessionId;
+    return submit(
+      async () => {
+        const body = { ...common(), task: "proposal" as const, texts: [state.text] };
+        if (!upload) return body;
+        const photo = await upload;
+        if (!photo) return null;
+        id = photo.id;
+        return { ...body, sessionId: id, photoAssetId: photo.photoAssetId };
+      },
+      (job) => addVersion(shot, job, { id }),
+      { draft: { shot } },
+    );
+  };
 
   const refine = (text: string) => {
     const base = current?.variant?.result;
     if (!base) return Promise.resolve(false);
-    return submit({ ...common(), task: "refine", baseAssetId: base.assetId, texts: [text] }, addVersion(text));
+    const shot = runningShot(text);
+    return submit(
+      { ...common(), task: "refine", baseAssetId: base.assetId, texts: [text] },
+      (job) => addVersion(shot, job),
+      { draft: { shot } },
+    );
   };
 
   /** Ein fehlgeschlagenes Bild wird aus der Liste genommen und mit denselben Angaben neu gestartet. */
   const retryVersion = async () => {
-    if (!current) return;
+    if (!current || local.draft) return;
     const { id, text } = current;
     const previous = state.versions[state.versions.findIndex((shot) => shot.id === id) - 1]?.variant?.result;
-    const replace = (job: ImagesJob) => {
-      setState((s) => ({ ...s, versions: s.versions.filter((shot) => shot.id !== id) }));
-      addVersion(text)(job);
-    };
+    const shot = runningShot(text);
     await submit(
       previous
         ? { ...common(), task: "refine", baseAssetId: previous.assetId, texts: [text] }
         : { ...common(), task: "proposal", texts: [text] },
-      replace,
+      (job) => addVersion(shot, job, { replaces: id }),
+      { draft: { shot, replaces: id } },
     );
   };
 
@@ -205,9 +281,10 @@ export function useWizard(options: {
             const index = positions.get(shot.id);
             return index === undefined
               ? shot
-              : { ...shot, jobId: job.id, index, variant: { status: "running", step: "generating" } };
+              : { ...shot, jobId: job.id, index, variant: RUNNING };
           }),
         })),
+      { starting: shots.map((shot) => shot.id) },
     );
   };
 
@@ -225,7 +302,7 @@ export function useWizard(options: {
               ...newShot(""),
               jobId: job.id,
               index: 0,
-              variant: { status: "running", step: "generating" },
+              variant: RUNNING,
               crop: { baseAssetId: base.assetId, baseWidth: base.width, baseHeight: base.height, ratio, frame },
             },
           ],
@@ -244,10 +321,11 @@ export function useWizard(options: {
           ...s,
           shots: s.shots.map((other) =>
             other.id === shot.id
-              ? { ...other, jobId: job.id, index: 0, variant: { status: "running", step: "generating" } }
+              ? { ...other, jobId: job.id, index: 0, variant: RUNNING }
               : other,
           ),
         })),
+      { starting: [shot.id] },
     );
   };
 
@@ -267,8 +345,11 @@ export function useWizard(options: {
     }
   };
 
+  const { draft, starting: _, ...visible } = local;
   return {
-    ...local,
+    ...visible,
+    /** Ein neues Bild ist schon zu sehen, aber noch nicht angenommen. Solange bleibt der Schritt stehen. */
+    pending: draft !== null,
     state,
     patch,
     clearError: () => setLocal({ error: null }),

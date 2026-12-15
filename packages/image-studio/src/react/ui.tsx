@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useSlot, useStudio, useStudioComponents } from "./context.js";
+import { useLeaving } from "./motion.js";
 import { join } from "./slots.js";
 import type { StudioStep } from "./useImageStudio.js";
 
@@ -41,8 +42,9 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   /** Die Aktion läuft, der Button ist solange gesperrt. */
   busy?: boolean;
 };
-export function Button({ tone = "plain", busy = false, className, part, ...props }: ButtonProps) {
-  const own = useSlot()("button", `button-${tone}`);
+export function Button({ tone = "plain", busy = false, className, part, children, ...props }: ButtonProps) {
+  const slot = useSlot();
+  const own = slot("button", `button-${tone}`);
   return (
     <button
       type="button"
@@ -51,7 +53,11 @@ export function Button({ tone = "plain", busy = false, className, part, ...props
       part={join(own.part, part)}
       disabled={props.disabled || busy}
       aria-busy={busy || undefined}
-    />
+    >
+      {children}
+      {/* Liegt über der Beschriftung, damit der Button seine Breite behält */}
+      {busy && <span {...slot("spinner", "button-spinner")} />}
+    </button>
   );
 }
 
@@ -145,7 +151,7 @@ export function Actions({ error, hint, start, children }: ActionsProps) {
       {start}
       <span {...slot("actions-hint")}>
         {error ? (
-          <span {...slot("error")} role="alert">
+          <span key={error} {...slot("error")} role="alert">
             {error}
           </span>
         ) : (
@@ -227,6 +233,8 @@ export type PhotoProps = { src: string; alt: string; className?: string; part?: 
 export function Photo({ src, alt, className, part }: PhotoProps) {
   const [loaded, setLoaded] = useState<string | null>(null);
   const own = useSlot()("photo", loaded === src && "photo-loaded");
+  // Auch ein defektes Bild gilt als geladen, sonst bliebe die Fläche für immer im Ladezustand
+  const show = () => setLoaded(src);
   return (
     <img
       className={join(own.className, className)}
@@ -236,7 +244,8 @@ export function Photo({ src, alt, className, part }: PhotoProps) {
       ref={(image) => {
         if (image?.complete && loaded !== src) setLoaded(src);
       }}
-      onLoad={() => setLoaded(src)}
+      onLoad={show}
+      onError={show}
     />
   );
 }
@@ -248,7 +257,10 @@ export function Status({ children, spinning = true }: StatusProps) {
   return (
     <span {...slot("status")} role="status">
       {spinning && <span {...slot("spinner")} />}
-      {children}
+      {/* Neuer Text, neues Element: So blendet jeder Arbeitsschritt ein */}
+      <span key={typeof children === "string" ? children : undefined} {...slot("status-text")}>
+        {children}
+      </span>
     </span>
   );
 }
@@ -271,15 +283,17 @@ export function Suggestions({ items, onPick, adding, disabled }: SuggestionsProp
 }
 
 export type DialogProps = { label: string; onClose: () => void; children: ReactNode };
-/** Ist offen, solange er gerendert wird. */
+/** Ist offen, solange er gerendert wird. Innerhalb von <Presence> blendet er danach aus. */
 export function Dialog({ label, onClose, children }: DialogProps) {
   const slot = useSlot();
   const dialog = useRef<HTMLDialogElement>(null);
+  const leaving = useLeaving();
   useLayoutEffect(() => {
+    if (leaving) return;
     const element = dialog.current!;
     element.showModal();
     return () => element.close(); // gibt den Fokus an den auslösenden Button zurück
-  }, []);
+  }, [leaving]);
   return (
     <dialog
       {...slot("dialog")}
