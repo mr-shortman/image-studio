@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AspectRatio, StudioConfig } from "../contract/index.js";
-import { ApiError, createApi, type StudioErrorCode } from "./api.js";
+import { ApiError, createApi, type StudioClient, type StudioErrorCode } from "./api.js";
 import { createBackend } from "./session-backend.js";
 import { createSessionStore, type SessionList, type SessionStore } from "./session-store.js";
 
@@ -8,7 +8,7 @@ type Loaded = { config: StudioConfig; store: SessionStore };
 
 /** Lädt Konfiguration und Durchläufe. */
 export function useSessions(options: {
-  endpoint: string;
+  endpoint: string | StudioClient;
   productId?: string;
   resumeLatest: boolean;
   /** Format des ersten Durchlaufs. */
@@ -42,10 +42,10 @@ export function useSessions(options: {
       const config = await api.config(signal);
       signal.throwIfAborted();
       store = createSessionStore({
-        backend: createBackend(api, endpoint, config, productId),
+        backend: createBackend(api, config, productId),
         follow: api.follow,
         productId,
-        openKey: `image-studio:open:${JSON.stringify([endpoint, productId])}`,
+        openKey: `image-studio:open:${JSON.stringify([api.id, productId])}`,
         resumeLatest,
         aspectRatio: aspectRatio.current,
         onError: fail,
@@ -68,7 +68,7 @@ export function useSessions(options: {
       controller.abort();
       store?.stop();
     };
-  }, [api, attempt, endpoint, fail, productId, resumeLatest]);
+  }, [api, attempt, fail, productId, resumeLatest]);
 
   const list = useSyncExternalStore(
     loaded?.store.subscribe ?? subscribeNothing,

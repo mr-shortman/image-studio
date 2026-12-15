@@ -1,11 +1,12 @@
 import sharp from "sharp";
-import type { CropRatio, Review } from "../contract/index.js";
+import type { Review } from "../contract/index.js";
 import { StudioError } from "./errors.js";
-import type { ImageModel } from "./model.js";
+import type { GenerateInput, ImageModel } from "./model.js";
 import { buildReviewPrompt } from "./prompts.js";
 
 export type GeminiOptions = {
-  apiKey: string;
+  /** Als Funktion wird der Schlüssel erst beim ersten Aufruf gebraucht, z. B. wenn nur der Worker ihn kennt. */
+  apiKey: string | (() => string);
   imageModel?: string;
   /** Vergleicht jedes Ergebnis mit dem Foto. */
   reviewModel?: string;
@@ -18,8 +19,14 @@ const TIMEOUT_MS = 120_000;
 /** Gemessen am 15.12.2026: Bild, Eingabe, Denk-Tokens und eine Kontrolle. */
 const COST = { "1K": 0.053, "2K": 0.07 };
 
-type Interaction = { steps?: { type: string; content?: { type: string; data?: string }[] }[] };
-type Generation = { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+type Interaction = {
+  steps?: { type: string; content?: { type: string; data?: string }[] }[];
+  usage?: { total_input_tokens?: number; total_output_tokens?: number; total_thought_tokens?: number };
+};
+type Generation = {
+  candidates?: { content?: { parts?: { text?: string }[] } }[];
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
+};
 
 const REVIEW_SCHEMA = {
   type: "object",
@@ -35,12 +42,16 @@ export function gemini(options: GeminiOptions): ImageModel {
   if (!options.apiKey) throw new Error("image-studio: gemini braucht 'apiKey'.");
   const { imageModel = "gemini-nano-banana-3", reviewModel = "gemini-3.8-flash", imageSize = "1K" } = options;
 
+  const apiKey = options.apiKey;
+  const readKey = typeof apiKey === "function" ? apiKey : () => apiKey;
+
   async function post<T>(path: string, body: unknown): Promise<T> {
+    const key = readKey();
     const send = () =>
       fetch(`${API}/${path}`, {
         method: "POST",
         headers: {
-          "x-goog-api-key": options.apiKey,
+          "x-goog-api-key": key,
           "content-type": "application/json",
           "api-revision": "2026-05-20",
         },
@@ -65,7 +76,7 @@ export function gemini(options: GeminiOptions): ImageModel {
     name: imageModel,
     costPerImageUsd: COST[imageSize],
 
-    async generate({ images, prompt, aspectRatio }: { images: Buffer[]; prompt: string; aspectRatio: CropRatio }) {
+    async generate({ images, prompt, aspectRatio, onTokens }: GenerateInput) {
       const result = await post<Interaction>("interactions", {
         model: imageModel,
         // Ohne diese Angabe speichert Google Fotos und Ergebnis 55 Tage
@@ -81,6 +92,8 @@ export function gemini(options: GeminiOptions): ImageModel {
           image_size: imageSize,
         },
       });
+      const { total_input_tokens = 0, total_output_tokens = 0, total_thought_tokens = 0 } = result.usage ?? {};
+      onTokens?.({ input: total_input_tokens, output: total_output_tokens + total_thought_tokens });
       const image = result.steps
         ?.filter((step) => step.type === "model_output")
         .flatMap((step) => step.content ?? [])
@@ -90,7 +103,7 @@ export function gemini(options: GeminiOptions): ImageModel {
       return Buffer.from(image.data, "base64");
     },
 
-    async review({ photo, result, wishes, locale, extension }) {
+    async review({ photo, result, wishes, locale, extension, onTokens }) {
       const part = async (image: Buffer) => ({
         inline_data: {
           mime_type: "image/webp",
@@ -109,6 +122,8 @@ export function gemini(options: GeminiOptions): ImageModel {
         ],
         generationConfig: { responseMimeType: "application/json", responseSchema: REVIEW_SCHEMA, temperature: 0 },
       });
+      const { promptTokenCount = 0, candidatesTokenCount = 0, thoughtsTokenCount = 0 } = answer.usageMetadata ?? {};
+      onTokens?.({ input: promptTokenCount, output: candidatesTokenCount + thoughtsTokenCount });
       const text = answer.candidates?.[0]?.content?.parts?.map((item) => item.text ?? "").join("") ?? "";
       const review = JSON.parse(text) as Review;
       return { added: review.added, missing: review.missing };

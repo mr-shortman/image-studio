@@ -1,4 +1,4 @@
-import { ImageStudio } from "image-studio/react";
+import { ImageStudio } from "@kalendium/image-studio/react";
 import type { ExampleProps } from "./main";
 
 /** Ohne Anpassung. Die störenden Regeln unter .hostile dürfen im Studio nicht ankommen. */

@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { ImageStudio, type StudioResult } from "image-studio/react";
+import { ImageStudio, type StudioResult } from "@kalendium/image-studio/react";
 
 export function ProductImage() {
   const [images, setImages] = useState<StudioResult[]>([]);

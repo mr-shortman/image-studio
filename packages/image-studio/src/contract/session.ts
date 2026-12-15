@@ -56,6 +56,8 @@ export type SessionPage = {
   /** Marke für die nächste Seite oder null, wenn es keine älteren gibt. */
   next: string | null;
 };
+/** Ohne productId kommen die Durchläufe ohne Produkt. */
+export type SessionsRequest = { productId?: string | null; archived?: boolean; after?: string };
 export type SessionWrite = Omit<Session, "id" | "updatedAt">;
 
 export const EMPTY_STATE: SessionState = {

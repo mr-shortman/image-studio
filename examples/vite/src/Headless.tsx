@@ -1,4 +1,4 @@
-import { useImageStudio } from "image-studio/react";
+import { useImageStudio } from "@kalendium/image-studio/react";
 import type { ExampleProps } from "./main";
 
 /** Nur die Logik des Studios, jede Zeile Oberfläche gehört der App. */

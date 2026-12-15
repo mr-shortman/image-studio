@@ -127,6 +127,10 @@ Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (25 KB gepackt) und `ima
 | GET | `/assets/:id?w=480` | Bild, optional als leichte WebP-Vorschau (480 oder 1200 px) |
 
 - `authorize` ist Pflicht. Jeder Zugriff ist auf den Mandanten beschränkt.
+- Ohne HTTP: `as(user)` bietet dieselben Funktionen einzeln, z. B. für tRPC. `fetch` ist nur eine Hülle darum, mit `authorize: false` ist sie aus.
+- `enqueue` gibt Aufträge an die Warteschlange des Hosts, der Worker führt sie mit `run` aus. Beginnt er erst nach fünf Minuten, gilt der
+  Auftrag als gescheitert und wird nicht mehr ausgeführt. Nach einem Abbruch erzeugt `run` nur die fehlenden Bilder.
+- `onUsage` meldet je Bild Modellaufrufe, Tokens und geschätzte Kosten. Reines Zuschneiden meldet nichts.
 - Der Idempotenzschlüssel ist die Job-ID, ein Doppelklick kostet nicht doppelt.
 - Kosten werden vor jedem Modellaufruf vom Tagesbudget abgezogen (Standard 5 $). Die Sperre gilt pro Serverprozess, bei mehreren Instanzen
   ist das Budget daher nur ungefähr.
@@ -163,5 +167,6 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 | 15.12.2026 | KI darf das Produkt neu zeichnen, weil die bisherigen Shopbilder so entstanden sind |
 | 15.12.2026 | Wizard statt Werkzeugoberfläche. Freisteller, KI-Szene und Maskeneditor sind entfallen, der alte Stand liegt in `~/gitp/image-studio-vor-wizard.tar.gz` |
 | 15.12.2026 | Magic Crop: Zuschneiden bleibt bei `POST /jobs` (Vertrag Version 4). Im Bild wird ohne Modell zugeschnitten; bei fehlender Fläche ergänzt das Modell nur den grauen Rand, der originale Bildteil kommt mit ~24 px Übergang darüber. Zusätzliche Formate (4:3, 3:2, 9:16) nur für `crop` |
+| 15.12.2026 | Veröffentlicht als `@kalendium/image-studio`. `endpoint` nimmt auch einen eigenen Client an, weil florist alles über tRPC und einen BullMQ-Worker führt |
 | 15.12.2026 | Seitenleiste nach dem Vorbild von T3 Code. Datenbank ist optional und kommt vom Host, das Paket bringt keinen Treiber mit |
 | 15.12.2026 | Oberfläche in Stufen anpassbar statt fester Optik. Shadow Root bleibt Standard, ist aber abschaltbar, weil eigene Komponenten sonst ohne ihr CSS dastehen |

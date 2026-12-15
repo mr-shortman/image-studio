@@ -21,7 +21,7 @@ Ohne Schlüssel liefert das Studio Platzhalter, ohne R2-Zugang speichert es loka
 Komponente, läuft in Vite und Next.js ohne CSS-Import:
 
 ```tsx
-import { ImageStudio } from "image-studio/react";
+import { ImageStudio } from "@kalendium/image-studio/react";
 
 <ImageStudio
   endpoint="/api/image-studio"
@@ -35,7 +35,7 @@ Server, hier als Next.js-Route `app/api/image-studio/[...path]/route.ts`:
 
 ```ts
 import { after } from "next/server";
-import { createImageStudio, defaultLooks, gemini, postgresDatabase, r2Storage } from "image-studio/server";
+import { createImageStudio, defaultLooks, gemini, postgresDatabase, r2Storage } from "@kalendium/image-studio/server";
 import { Pool } from "pg";
 
 const studio = createImageStudio({
@@ -63,6 +63,27 @@ export const PUT = studio.fetch;
 - Eine reine Vite-App braucht ein kleines Backend, siehe [examples/vite/server.ts](examples/vite/server.ts).
 - Die Beispiele lassen jeden zu (`authorize`) und lauschen deshalb nur auf `localhost`.
 - Eigene Stimmungen: `looks` um `{ id, version, label, setImage }` ergänzen. `setImage` ist das Bild einer leeren Kulisse.
+
+### Über tRPC und mit eigenem Worker
+
+Statt `fetch` als Route einzuhängen, lässt sich jede Funktion einzeln aufrufen. Den Zugriff prüft dann der Host:
+
+```ts
+const studio = createImageStudio({
+  authorize: false, // fetch ist aus, es gibt nur as() und run()
+  enqueue: (task) => queue.add("image-studio", task), // Aufträge laufen im Worker, weglassen für denselben Prozess
+  onUsage: (usage) => recordUsage(usage), // ein Aufruf je Bild, z. B. für die Abrechnung pro Mandant
+  …
+});
+
+studio.as({ tenantId }).startImages(input); // in der tRPC-Procedure, Fehler sind StudioError mit code
+await studio.run(task);                     // im Worker
+```
+
+`imagesSchema`, `uploadSchema` und `sessionSchema` sind Zod-Schemas für die Eingaben. Im Browser bekommt `endpoint`
+statt einer Adresse einen `StudioClient`. Fehler meldet er als `StudioClientError` mit demselben `code`.
+Nur die Bilder brauchen weiter eine GET-Adresse (`lookUrl`, `previewUrl` und `${basePath}/assets/:id`), z. B. mit
+`studio.as(user).asset(id, width)`.
 
 ### Seitenleiste und Datenbank
 
@@ -129,7 +150,7 @@ Das Studio liegt normalerweise in einem Shadow Root. CSS der App wirkt dort nich
 Mit `isolated={false}` liegt es normal im Dokument:
 
 ```tsx
-import { ImageStudio, useStudio, type StudioComponents } from "image-studio/react";
+import { ImageStudio, useStudio, type StudioComponents } from "@kalendium/image-studio/react";
 
 // Außerhalb des Renderns anlegen, sonst geht der Zustand der Komponenten verloren
 const components: Partial<StudioComponents> = {

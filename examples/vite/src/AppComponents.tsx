@@ -1,4 +1,4 @@
-import { ImageStudio, useStudio, type StudioComponents } from "image-studio/react";
+import { ImageStudio, useStudio, type StudioComponents } from "@kalendium/image-studio/react";
 import type { ExampleProps } from "./main";
 
 // Außerhalb des Renderns angelegt, damit die Komponenten ihren Zustand behalten

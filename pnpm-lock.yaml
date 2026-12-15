@@ -10,7 +10,7 @@ importers:
 
   examples/next:
     dependencies:
-      image-studio:
+      '@kalendium/image-studio':
         specifier: workspace:*
         version: link:../../packages/image-studio
       next:
@@ -47,12 +47,12 @@ importers:
       '@hono/node-server':
         specifier: ^2.1.0
         version: 2.1.12(hono@5.0.3)
+      '@kalendium/image-studio':
+        specifier: workspace:*
+        version: link:../../packages/image-studio
       hono:
         specifier: ^5.0.0
         version: 5.0.3
-      image-studio:
-        specifier: workspace:*
-        version: link:../../packages/image-studio
       pg:
         specifier: ^8.23.1
         version: 8.23.1
