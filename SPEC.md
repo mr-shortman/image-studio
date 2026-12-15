@@ -155,7 +155,7 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 - Mehr Rohfotos testen, möglichst mit dem fertigen Handbild desselben Produkts
 - IPTC-Kennzeichnung und WebP für die fertigen Bilder
 - Durchläufe löschen. Bisher lassen sie sich nur archivieren
-- Automatisches Löschen per Lifecycle-Regel am Bucket, direkter Upload zu R2 ungetestet
+- Automatisches Löschen per Lifecycle-Regel am Bucket. Der direkte Upload zu R2 ist vom Server aus getestet, im Browser noch nicht
 - Browsertests ins Repo, Test mit React 18 und strenger CSP
 
 ## 9. Entscheidungen

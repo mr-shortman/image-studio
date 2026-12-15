@@ -69,7 +69,7 @@ const shots = z
   )
   .max(MAX_IMAGES);
 
-const state: z.ZodType<SessionState> = z.object({
+const state: z.ZodType<SessionState, SessionState> = z.object({
   step: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   photoAssetId: id.optional(),
   withoutPhoto: z.boolean(),
@@ -84,7 +84,7 @@ const state: z.ZodType<SessionState> = z.object({
   takenOver: z.boolean().optional(),
 });
 
-export const sessionSchema: z.ZodType<SessionWrite> = z.object({
+export const sessionSchema: z.ZodType<SessionWrite, SessionWrite> = z.object({
   productId: text.nullable(),
   createdAt: time,
   archivedAt: time.nullable(),

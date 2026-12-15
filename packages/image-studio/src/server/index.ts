@@ -24,4 +24,5 @@ export type { PostgresClient, PostgresOptions } from "./postgres.js";
 export { r2Storage } from "./r2.js";
 export type { R2Options } from "./r2.js";
 export { StudioError } from "./errors.js";
+export { PREVIEW_WIDTHS } from "../contract/index.js";
 export type * from "../contract/index.js";

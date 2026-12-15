@@ -117,7 +117,7 @@ const PARALLEL_IMAGES = 6;
 const SESSIONS_PER_PAGE = 50;
 
 const id = z.uuid();
-export const uploadSchema = z.object({
+export const uploadSchema: z.ZodType<UploadRequest, UploadRequest> = z.object({
   contentType: z.enum(["image/jpeg", "image/png", "image/webp"]),
   size: z.number().int().positive(),
 });
@@ -127,7 +127,7 @@ const cropFrameSchema = z.object({
   width: z.number().finite().positive(),
   height: z.number().finite().positive(),
 });
-export const imagesSchema: z.ZodType<ImagesRequest> = z
+export const imagesSchema: z.ZodType<ImagesRequest, ImagesRequest> = z
   .object({
     idempotencyKey: id,
     task: z.enum(TASKS),
