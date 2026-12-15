@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   EMPTY_STATE,
+  OWN_LOOK,
   currentVersion,
   isPlanned,
   type AspectRatio,
@@ -24,9 +25,12 @@ const newShot = (text: string): Shot => ({ id: crypto.randomUUID(), text });
 const RUNNING = { status: "running", step: "generating" } as const;
 const runningShot = (text: string): Shot => ({ ...newShot(text), variant: RUNNING });
 
+type Upload = { previewUrl: string; progress: number };
+
 /** Was nur diese Seite angeht und nicht gespeichert wird. */
 type Local = {
-  upload: { previewUrl: string; progress: number } | null;
+  upload: Upload | null;
+  backgroundUpload: Upload | null;
   error: StudioErrorCode | null;
   submitting: boolean;
   finishing: boolean;
@@ -38,6 +42,7 @@ type Local = {
 };
 const IDLE: Local = {
   upload: null,
+  backgroundUpload: null,
   error: null,
   submitting: false,
   finishing: false,
@@ -74,6 +79,8 @@ export function useWizard(options: {
   session: Session | undefined;
   locale: Locale;
   defaultLook?: string;
+  /** Darf der Nutzer einen eigenen Hintergrund hochladen? */
+  ownBackground: boolean;
   aspectRatios: readonly AspectRatio[];
   ideas: string[];
   fail: (reason: unknown) => StudioErrorCode;
@@ -99,9 +106,15 @@ export function useWizard(options: {
   const previews = useRef(new Map<string, string>());
   /** Laufende Uploads je Durchlauf. Liefern, wo das Foto gelandet ist, oder null, wenn es nicht geklappt hat. */
   const uploads = useRef(new Map<string, Promise<{ id: string; photoAssetId: string } | null>>());
+  /** Dasselbe für den eigenen Hintergrund. Seine Vorschau gehört zum Bild, weil neue Durchläufe ihn übernehmen. */
+  const backgrounds = useRef(new Map<string, Promise<string | null>>());
+  const backgroundPreviews = useRef(new Map<string, string>());
 
   // Stimmung oder Format kann es beim Host inzwischen nicht mehr geben
-  const known = (lookId: string | undefined) => config?.looks.some((look) => look.id === lookId);
+  const known = (lookId: string | undefined) =>
+    lookId === OWN_LOOK
+      ? options.ownBackground && (saved.backgroundAssetId !== undefined || local.backgroundUpload !== null)
+      : config?.looks.some((look) => look.id === lookId);
   const stored: SessionState = {
     ...saved,
     lookId: [saved.lookId, options.defaultLook].find(known) ?? config?.looks[0]?.id,
@@ -120,8 +133,8 @@ export function useWizard(options: {
   const maxVariants = config?.limits.maxVariants ?? 8;
 
   useEffect(() => {
-    const urls = previews.current;
-    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+    const all = [previews.current, backgroundPreviews.current];
+    return () => all.forEach((urls) => urls.forEach((url) => URL.revokeObjectURL(url)));
   }, []);
 
   const choosePhoto = async (file: File): Promise<void> => {
@@ -146,13 +159,15 @@ export function useWizard(options: {
         if (isLatest()) setLocal({ upload: { previewUrl, progress } });
       });
       if (!isLatest()) return null;
-      const isOpen = store.getSnapshot().openId === sessionId;
       if (store.get(sessionId)?.state.versions.length === 0) {
         setState((s) => ({ ...s, photoAssetId, withoutPhoto: false, text: s.withoutPhoto ? "" : s.text }));
         return { id: sessionId, photoAssetId };
       }
       // Zu diesem Durchlauf gibt es schon Bilder. Das neue Foto bekommt einen eigenen, damit sie erhalten bleiben
-      const id = store.create({ photoAssetId, lookId: state.lookId, aspectRatio: state.aspectRatio }, isOpen);
+      await backgrounds.current.get(sessionId);
+      const isOpen = store.getSnapshot().openId === sessionId;
+      const { lookId, backgroundAssetId, aspectRatio } = store.get(sessionId)?.state ?? state;
+      const id = store.create({ photoAssetId, lookId, backgroundAssetId, aspectRatio }, isOpen);
       return { id, photoAssetId };
     } catch (reason) {
       if (isLatest()) setLocal({ error: fail(reason) });
@@ -162,8 +177,56 @@ export function useWizard(options: {
     }
   };
 
+  /** Wählt den eigenen Hintergrund sofort aus. Scheitert der Upload, gilt wieder, was vorher gewählt war. */
+  const chooseBackground = async (file: File): Promise<void> => {
+    if (!store) return;
+    setLocal({ error: null });
+    if (!ACCEPTED.includes(file.type)) return setLocal({ error: fail(new ApiError("unsupported-image")) });
+    const before = saved.lookId;
+    const previewUrl = URL.createObjectURL(file);
+    setLocal({ backgroundUpload: { previewUrl, progress: 0 } });
+    patch({ lookId: OWN_LOOK });
+    // Bei zwei Bildern kurz hintereinander zählt nur das letzte
+    const isLatest = () => backgrounds.current.get(sessionId) === task;
+    const task: Promise<string | null> = api
+      .upload(file, (progress) => {
+        if (isLatest()) setLocal({ backgroundUpload: { previewUrl, progress } });
+      })
+      .then(
+        (backgroundAssetId) => {
+          if (!isLatest()) return null;
+          backgroundPreviews.current.set(backgroundAssetId, previewUrl);
+          patch({ backgroundAssetId });
+          return backgroundAssetId;
+        },
+        (reason: unknown) => {
+          if (!isLatest()) return null;
+          setLocal({ error: fail(reason) });
+          setState((s) => (s.lookId === OWN_LOOK && !s.backgroundAssetId ? { ...s, lookId: before } : s));
+          return null;
+        },
+      );
+    backgrounds.current.set(sessionId, task);
+    const backgroundAssetId = await task;
+    if (backgroundAssetId === null) URL.revokeObjectURL(previewUrl);
+    if (!isLatest()) return;
+    backgrounds.current.delete(sessionId);
+    setLocal({ backgroundUpload: null });
+  };
+
+  const lookUrl = (lookId: string): string => {
+    if (lookId !== OWN_LOOK) return api.lookUrl(lookId);
+    const { backgroundAssetId = "" } = state;
+    return (
+      local.backgroundUpload?.previewUrl ??
+      backgroundPreviews.current.get(backgroundAssetId) ??
+      api.previewUrl(backgroundAssetId, 1200)
+    );
+  };
+
   const common = () => ({
     lookId: state.lookId!,
+    ...(state.lookId === OWN_LOOK && state.backgroundAssetId ? { backgroundAssetId: state.backgroundAssetId } : {}),
     aspectRatio: state.aspectRatio,
     locale,
     sessionId,
@@ -203,20 +266,25 @@ export function useWizard(options: {
       currentId: shot.id,
     }));
 
-  /** Geht auch, während das Foto noch hochlädt. Der Auftrag folgt dann, sobald es da ist. */
+  /** Geht auch, während Foto oder Hintergrund noch hochladen. Der Auftrag folgt dann, sobald beide da sind. */
   const propose = () => {
     if (local.draft) return Promise.resolve(false);
     const shot = runningShot(state.text);
     const upload = uploads.current.get(sessionId);
+    const background = state.lookId === OWN_LOOK ? backgrounds.current.get(sessionId) : undefined;
     let id = sessionId;
     return submit(
       async () => {
         const body = { ...common(), task: "proposal" as const, texts: [state.text] };
-        if (!upload) return body;
-        const photo = await upload;
-        if (!photo) return null;
-        id = photo.id;
-        return { ...body, sessionId: id, photoAssetId: photo.photoAssetId };
+        const [photo, backgroundAssetId] = await Promise.all([upload, background]);
+        if (photo === null || backgroundAssetId === null) return null;
+        if (photo) id = photo.id;
+        return {
+          ...body,
+          sessionId: id,
+          ...(photo ? { photoAssetId: photo.photoAssetId } : {}),
+          ...(backgroundAssetId ? { backgroundAssetId } : {}),
+        };
       },
       (job) => addVersion(shot, job, { id }),
       { draft: { shot } },
@@ -359,6 +427,8 @@ export function useWizard(options: {
     approved,
     maxVariants,
     choosePhoto,
+    chooseBackground,
+    lookUrl,
     propose,
     refine,
     retryVersion,

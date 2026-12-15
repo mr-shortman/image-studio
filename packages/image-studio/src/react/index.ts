@@ -32,7 +32,7 @@ export type { Studio, StudioFeatures, StudioOptions, StudioStep } from "./useIma
 export type { SessionList } from "./session-store.js";
 
 export type { StudioErrorCode } from "./api.js";
-export { ASPECT_RATIOS, CROP_RATIOS, isPlanned, isRunning, statusOf } from "../contract/index.js";
+export { ASPECT_RATIOS, CROP_RATIOS, OWN_LOOK, isPlanned, isRunning, statusOf } from "../contract/index.js";
 export type {
   AspectRatio,
   CropFrame,

@@ -53,7 +53,7 @@ export type StudioTheme = {
   space?: string;
   controlHeight?: string;
   minHeight?: string;
-  /** Größte Höhe des Bildes in Schritt 2. */
+  /** Größte Höhe des Bildes in Schritt 1 und 2. */
   stageHeight?: string;
 };
 

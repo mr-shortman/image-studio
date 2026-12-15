@@ -20,6 +20,8 @@ export type GenerateInput = {
 export type ReviewInput = {
   photo: Buffer;
   result: Buffer;
+  /** Der eigene Hintergrund des Nutzers. Was darauf zu sehen ist, ist kein Fehler. */
+  background?: Buffer;
   wishes: string[];
   locale: Locale;
   /** Nur bei "crop" mit ergänztem Rand: Zu prüfen sind dann allein die neuen Ränder. */

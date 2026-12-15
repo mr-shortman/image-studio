@@ -202,9 +202,9 @@ export function createSessionStore(options: {
     }
   }
 
-  /** Beginnt einen neuen Durchlauf. Stimmung und Format kommen vom letzten. */
+  /** Beginnt einen neuen Durchlauf. Stimmung, eigener Hintergrund und Format kommen vom letzten. */
   function create(state: Partial<SessionState> = {}, open = true): string {
-    const { lookId, aspectRatio } = entries.get(openId)?.session.state ?? {
+    const { lookId, backgroundAssetId, aspectRatio } = entries.get(openId)?.session.state ?? {
       ...EMPTY_STATE,
       aspectRatio: options.aspectRatio ?? EMPTY_STATE.aspectRatio,
     };
@@ -216,7 +216,7 @@ export function createSessionStore(options: {
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        state: { ...EMPTY_STATE, ...(lookId ? { lookId } : {}), aspectRatio, ...state },
+        state: { ...EMPTY_STATE, ...(lookId ? { lookId } : {}), ...(backgroundAssetId ? { backgroundAssetId } : {}), aspectRatio, ...state },
       },
       savedAt: 0,
       dirty: false,

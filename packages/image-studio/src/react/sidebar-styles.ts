@@ -7,8 +7,8 @@ const tint = (percent: number) => `color-mix(in oklab, var(--_text) ${percent}%,
  * Fensters. Es gelten die Regeln aus styles.ts.
  */
 export const sidebarCss = /* css */ `
-${c("frame")} { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); }
-${c("pane")} { container: is-root / inline-size; display: flex; flex-direction: column; }
+${c("frame")} { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+${c("pane")} { container: is-root / inline-size; display: flex; flex-direction: column; min-height: 0; }
 ${c("sidebar")} { display: none; }
 ${c("runs-bar")} { padding: ${s(2.5)} ${s(3)} 0; }
 ${c("runs-count")} { min-width: 22px; padding: 1px 6px; border-radius: 999px; background: var(--_ground); font-size: var(--_font-smaller); text-align: center; }
@@ -60,5 +60,9 @@ ${c("drawer")} { display: flex; flex-direction: column; align-items: start; heig
   /* contain: Eine lange Liste scrollt, statt das ganze Studio in die Länge zu ziehen */
   ${c("sidebar")} { position: sticky; top: 0; display: block; align-self: start; height: 100%; max-height: 100dvh; contain: size; }
   ${c("runs-bar")} { display: none; }
+  /* So hoch wie die Leiste mit der Hauptaktion daneben, damit beide Linien auf einer Höhe liegen */
+  ${c("run-footer")} { display: grid; align-content: center; min-height: calc(var(--_control-height) + ${s(6)} + var(--_border-width)); padding-block: ${s(1)}; }
+  :where(${c("run-footer")}) ${c("run-section-title")} { min-height: 34px; }
+  :where(${c("run-footer")}) > ${c("run-note")} { padding-block: 0 ${s(1)}; }
 }
 `;

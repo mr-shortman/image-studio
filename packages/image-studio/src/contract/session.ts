@@ -28,6 +28,8 @@ export type SessionState = {
   photoAssetId?: string;
   withoutPhoto: boolean;
   lookId?: string;
+  /** Der zuletzt hochgeladene eigene Hintergrund. Er gilt, solange lookId OWN_LOOK ist. */
+  backgroundAssetId?: string;
   aspectRatio: AspectRatio;
   text: string;
   /** Vorschlag und alle Änderungen daran, die neueste zuletzt. */

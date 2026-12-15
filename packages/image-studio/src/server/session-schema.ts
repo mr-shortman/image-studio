@@ -32,6 +32,7 @@ const result = z.object({
   recipe: z.object({
     task: z.enum(TASKS),
     look: z.object({ id: text, version: z.number() }),
+    backgroundAssetId: id.optional(),
     aspectRatio: z.enum(CROP_RATIOS),
     model: text,
     texts: z.array(text).max(MAX_IMAGES),
@@ -74,6 +75,7 @@ const state: z.ZodType<SessionState> = z.object({
   photoAssetId: id.optional(),
   withoutPhoto: z.boolean(),
   lookId: text.optional(),
+  backgroundAssetId: id.optional(),
   aspectRatio: z.enum(ASPECT_RATIOS),
   text,
   versions: shots,

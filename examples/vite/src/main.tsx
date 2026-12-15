@@ -1,4 +1,4 @@
-import { StrictMode, useState, type ComponentType } from "react";
+import { StrictMode, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import type { StudioResult } from "image-studio/react";
 import { AppComponents } from "./AppComponents";
@@ -17,7 +17,6 @@ const EXAMPLES: Record<string, { label: string; Studio: ComponentType<ExamplePro
 };
 
 function App() {
-  const [images, setImages] = useState<StudioResult[]>([]);
   const active = new URLSearchParams(location.search).get("ui") ?? "standard";
   const { Studio } = EXAMPLES[active] ?? EXAMPLES.standard!;
   return (
@@ -31,19 +30,11 @@ function App() {
             </a>
           ))}
         </nav>
-        {images.length === 0 ? (
-          <p>Noch keine Bilder für dieses Produkt.</p>
-        ) : (
-          <div className="images">
-            {images.map((image) => (
-              <a key={image.assetId} href={image.url} target="_blank" rel="noreferrer">
-                <img src={`${image.url}?w=480`} alt="Produktbild" />
-              </a>
-            ))}
-          </div>
-        )}
       </header>
-      <Studio onSelect={(results) => setImages((current) => [...current, ...results])} />
+      <div className="editor">
+        {/* Hier speichert eine echte App die Bilder am Produkt */}
+        <Studio onSelect={(results) => console.info("Übernommen:", results)} />
+      </div>
     </main>
   );
 }

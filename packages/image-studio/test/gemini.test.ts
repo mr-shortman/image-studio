@@ -30,6 +30,18 @@ it("liest das Ergebnis der Kontrolle und nennt ihr die Wünsche", async () => {
   expect(body).toContain("in German");
 });
 
+it("zeigt der Kontrolle den eigenen Hintergrund als drittes Bild", async () => {
+  const mock = answer(200, { candidates: [{ content: { parts: [{ text: '{"added":[],"missing":[]}' }] } }] });
+  const image = await sharp({ create: { width: 10, height: 10, channels: 3, background: "red" } }).png().toBuffer();
+  const common = { photo: image, result: image, wishes: [], locale: "de" } as const;
+  await gemini({ apiKey: "k" }).review!({ ...common, wishes: [], background: image });
+  await gemini({ apiKey: "k" }).review!({ ...common, wishes: [] });
+  const [own, usual] = mock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).contents[0].parts);
+  expect([own.length, usual.length]).toEqual([4, 3]);
+  expect(own[3].text).toContain("Image 3 is the background");
+  expect(usual[2].text).not.toContain("Image 3");
+});
+
 it("meldet Antworten ohne Bild als abgelehnt und andere Fehler ohne Schlüssel", async () => {
   answer(200, { steps: [{ type: "model_output", content: [{ type: "text" }] }] });
   await expect(generate()).rejects.toMatchObject({ code: "content-rejected" });

@@ -111,7 +111,7 @@ export function Stage() {
   const slot = useSlot();
   const studio = useStudio();
   const { Photo, Status } = useStudioComponents();
-  const { text, state, upload, previewUrl } = studio;
+  const { text, state, upload, backgroundUpload, previewUrl } = studio;
   const { photoAssetId } = state;
   const version = useShownVersion();
   const result = version?.variant?.result;
@@ -178,7 +178,7 @@ export function Stage() {
             <span {...slot("compare-label")}>{text.original}</span>
           </span>
         ))}
-      {waiting && <Status>{upload ? text.uploading : text.working[version.variant?.step ?? "generating"]}</Status>}
+      {waiting && <Status>{upload || backgroundUpload ? text.uploading : text.working[version.variant?.step ?? "generating"]}</Status>}
     </div>
   );
 }

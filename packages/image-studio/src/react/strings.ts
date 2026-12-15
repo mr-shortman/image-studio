@@ -42,6 +42,11 @@ const de = {
   readyTitle: "Wie soll es wirken?",
   readyLead: "Wähle eine Stimmung. Alles andere kannst du gleich noch ändern.",
   look: "Stimmung",
+  ownBackground: "Eigenes",
+  /** Ausführlich, für Screenreader und als Tooltip. */
+  ownBackgroundLabel: "Eigenes Bild als Hintergrund",
+  ownBackgroundHint: "Am besten mit freier Fläche.",
+  changeBackground: "Anderes Bild",
   format: "Format",
   wish: "Besonderer Wunsch",
   /** Eigene Namen für Stimmungen nach id, sonst gilt der Name vom Server. */
@@ -198,6 +203,10 @@ const en: Strings = {
   readyTitle: "What mood should it have?",
   readyLead: "Pick a mood. You can change everything else in a moment.",
   look: "Mood",
+  ownBackground: "Own",
+  ownBackgroundLabel: "Own image as background",
+  ownBackgroundHint: "Works best with free space.",
+  changeBackground: "Change image",
   looks: {},
   format: "Format",
   wish: "Special request",

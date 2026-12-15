@@ -3,15 +3,17 @@
 
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; background: light-dark(#ededea, #101010); --app-accent: #3457d5; }
 body { margin: 0; }
-main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 48px; }
-main > header { margin-bottom: 20px; }
-h1 { margin: 0 0 6px; font-size: 20px; }
-main > header p { margin: 0; }
-main > header nav { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 12px; }
+/* Der Editor ist in jedem Schritt gleich groß und passt ganz ins Fenster. Was nicht hineinpasst, scrollt in ihm */
+main { --editor-height: clamp(560px, 100dvh - 84px, 820px); box-sizing: border-box; max-width: 1312px; margin: 0 auto; padding: 0 16px 16px; }
+main > header { display: flex; align-items: center; justify-content: space-between; gap: 4px 24px; min-height: 68px; }
+h1 { margin: 0; font-size: 20px; }
+main > header nav { display: flex; gap: 16px; min-width: 0; overflow-x: auto; scrollbar-width: none; font-size: 14px; white-space: nowrap; }
 main > header nav a { color: inherit; }
 main > header nav a[aria-current] { font-weight: 600; text-decoration: none; }
-.images { display: flex; gap: 8px; overflow-x: auto; }
-.images img { display: block; width: 72px; height: 72px; object-fit: cover; border-radius: 8px; }
+.editor, .hostile { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.editor { height: var(--editor-height); --is-min-height: 0px; }
+/* Neben dem Bild ist Platz für alles andere: So viel Höhe lassen Schritte, Überschrift und Hauptaktion ihm übrig */
+@media (min-width: 900px) { .editor { --is-stage-height: calc(var(--editor-height) - 276px); } }
 
 /* Absichtlich störend: Nichts davon darf im abgeschotteten Studio ankommen. */
 .hostile button { background: hotpink !important; text-transform: uppercase; border-radius: 0 !important; }
@@ -34,7 +36,7 @@ main > header nav a[aria-current] { font-weight: 600; text-decoration: none; }
 }
 
 /* Beispiel "Eigene Oberfläche" */
-.chat { display: grid; justify-items: start; gap: 16px; }
+.chat { display: grid; align-content: start; justify-items: start; gap: 16px; overflow-y: auto; }
 .chat img { width: 240px; border-radius: 16px; }
 .chat img:first-of-type { justify-self: end; }
 .chat form { display: flex; gap: 8px; width: 100%; }

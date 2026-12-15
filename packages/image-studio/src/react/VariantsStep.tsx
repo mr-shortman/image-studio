@@ -202,7 +202,9 @@ export function ResultTile({ result, label, placeholder, onEnlarge, onCrop }: Re
           <Icon name="crop" />
         </button>
       </span>
-      <p {...slot("tile-label")}>{label}</p>
+      <p {...slot("tile-label")} title={label}>
+        {label}
+      </p>
       {result.review && (
         <p {...slot("tile-warning")}>
           {text.reviewNotice} {describeReview(result.review)}
@@ -250,6 +252,7 @@ export function PendingTile({ shot }: PendingTileProps) {
   const { text, approved, submitting, createShots, restartCrop, previewUrl } = useStudio();
   const { Button, Icon, Status } = useStudioComponents();
   const running = isRunning(shot);
+  const label = shot.crop?.ratio ?? (shot.text || text.anyVariant);
   return (
     <div
       {...slot("tile", "tile-pending")}
@@ -266,13 +269,19 @@ export function PendingTile({ shot }: PendingTileProps) {
         {running ? (
           <Status>{text.working[shot.variant?.step ?? "generating"]}</Status>
         ) : (
-          <Button busy={submitting} onClick={() => void (shot.crop ? restartCrop(shot) : createShots([shot]))}>
+          <Button
+            {...slot("tile-retry")}
+            busy={submitting}
+            onClick={() => void (shot.crop ? restartCrop(shot) : createShots([shot]))}
+          >
             <Icon name="retry" />
             {text.retry}
           </Button>
         )}
       </span>
-      <p {...slot("tile-label")}>{shot.crop?.ratio ?? (shot.text || text.anyVariant)}</p>
+      <p {...slot("tile-label")} title={label}>
+        {label}
+      </p>
       {!running && <p {...slot("tile-error")}>{text.errors[shot.variant?.error ?? "internal"]}</p>}
     </div>
   );

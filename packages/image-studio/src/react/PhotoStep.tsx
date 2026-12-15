@@ -1,8 +1,8 @@
 import type { CSSProperties } from "react";
-import { ratioOf } from "../contract/index.js";
+import { OWN_LOOK, ratioOf } from "../contract/index.js";
 import { useSlot, useStudio, useStudioComponents } from "./context.js";
 import { useSettled } from "./motion.js";
-import { FileButton, useDrop } from "./ui.js";
+import { FileButton, useDrop, useFileInput } from "./ui.js";
 
 export function PhotoStep() {
   const slot = useSlot();
@@ -108,9 +108,9 @@ export function PhotoStep() {
 
 export function LookPicker() {
   const slot = useSlot();
-  const { text, locale, config, state, update, lookUrl } = useStudio();
+  const { text, locale, config, features, state, update, lookUrl, backgroundUpload, chooseBackground } = useStudio();
   const { Photo } = useStudioComponents();
-  if (config!.looks.length < 2) return null;
+  if (config!.looks.length < 2 && !features.ownBackground) return null;
   return (
     <fieldset {...slot("field")}>
       <legend {...slot("field-label")}>{text.look}</legend>
@@ -132,8 +132,62 @@ export function LookPicker() {
             </button>
           );
         })}
+        {features.ownBackground && <OwnLook />}
       </div>
+      {state.lookId === OWN_LOOK && (
+        <div {...slot("look-note")}>
+          <span>{text.ownBackgroundHint}</span>
+          {!backgroundUpload && (
+            <FileButton tone="quiet" onFile={(file) => void chooseBackground(file)}>
+              {text.changeBackground}
+            </FileButton>
+          )}
+        </div>
+      )}
     </fieldset>
+  );
+}
+
+/** Der eigene Hintergrund. Beim ersten Mal öffnet sich die Dateiauswahl, danach ist er eine Stimmung wie jede andere. */
+function OwnLook() {
+  const slot = useSlot();
+  const { text, state, update, lookUrl, backgroundUpload, chooseBackground } = useStudio();
+  const { Icon, Photo } = useStudioComponents();
+  const choose = (file: File) => void chooseBackground(file);
+  const { open, input } = useFileInput(choose);
+  const { over, ...dropHandlers } = useDrop(choose);
+  const exists = backgroundUpload !== null || state.backgroundAssetId !== undefined;
+  const selected = state.lookId === OWN_LOOK;
+  return (
+    <>
+      <button
+        {...slot("look", "look-own", selected && "look-selected")}
+        type="button"
+        aria-label={text.ownBackgroundLabel}
+        title={text.ownBackgroundLabel}
+        aria-pressed={exists ? selected : undefined}
+        aria-busy={backgroundUpload !== null || undefined}
+        onClick={() => (exists ? update({ lookId: OWN_LOOK }) : open())}
+        {...dropHandlers}
+      >
+        <span {...slot("look-frame")}>
+          {exists ? (
+            <Photo {...slot("look-image")} src={lookUrl(OWN_LOOK)} alt="" />
+          ) : (
+            <span {...slot("look-empty", over && "look-empty-active")}>
+              <Icon name="plus" />
+            </span>
+          )}
+          {backgroundUpload && (
+            <span {...slot("look-progress")}>
+              <span {...slot("look-progress-bar")} style={{ scale: `${backgroundUpload.progress} 1` }} />
+            </span>
+          )}
+        </span>
+        {text.ownBackground}
+      </button>
+      {input}
+    </>
   );
 }
 

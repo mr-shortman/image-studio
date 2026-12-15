@@ -1,5 +1,5 @@
 /** Gemeinsamer Vertrag zwischen Komponente und Server. Keine Laufzeit-Abhängigkeiten. */
-export const CONTRACT_VERSION = 4;
+export const CONTRACT_VERSION = 5;
 
 export const ASPECT_RATIOS = ["1:1", "4:5", "3:4", "16:9"] as const;
 export type AspectRatio = (typeof ASPECT_RATIOS)[number];
@@ -32,6 +32,9 @@ export type Look = {
   setImage: Uint8Array;
 };
 export type PublicLook = Omit<Look, "setImage">;
+
+/** Steht als lookId für den eigenen Hintergrund des Nutzers. Das Bild dazu nennt backgroundAssetId. */
+export const OWN_LOOK = "own";
 
 export type StudioConfig = {
   contractVersion: number;
@@ -74,6 +77,8 @@ export type ImagesRequest = {
   idempotencyKey: string;
   task: Task;
   lookId: string;
+  /** Der eigene Hintergrund, nur für "proposal" mit OWN_LOOK. Spätere Aufgaben übernehmen ihn vom Ausgangsbild. */
+  backgroundAssetId?: string;
   aspectRatio: CropRatio;
   locale: Locale;
   /** Das Produktfoto. Ohne Foto entsteht ein Symbolbild nach Beschreibung. */
@@ -94,6 +99,8 @@ export type Review = { added: string[]; missing: string[] };
 export type Recipe = {
   task: Task;
   look: { id: string; version: number };
+  /** Nur bei look.id OWN_LOOK: der eigene Hintergrund des Nutzers. */
+  backgroundAssetId?: string;
   aspectRatio: CropRatio;
   model: string;
   /** Alle Wünsche des Nutzers, die zu diesem Bild geführt haben. */

@@ -21,6 +21,7 @@ export const SLOTS = [
   "dropzone", "dropzone-active", "dropzone-text", "without-photo",
   "setup", "source", "source-active", "source-image", "source-caption", "source-progress", "source-progress-bar", "source-percent", "describe", "choices",
   "looks", "look", "look-selected", "look-frame", "look-image",
+  "look-own", "look-empty", "look-empty-active", "look-progress", "look-progress-bar", "look-note",
   "formats", "format", "format-selected", "format-thumb", "format-shape",
 
   "editor", "stage", "stage-image", "stage-image-contained", "compare", "compare-idle", "compare-image", "compare-label",
@@ -29,7 +30,7 @@ export const SLOTS = [
   "versions", "versions-label", "versions-list", "version", "version-selected", "version-image", "use-only",
 
   "grid", "grid-item", "tile", "tile-selected", "tile-planned", "tile-pending", "tile-add", "tile-frame", "tile-image",
-  "tile-tick", "tile-corners", "tile-corner", "tile-label", "tile-warning", "tile-error",
+  "tile-tick", "tile-corners", "tile-corner", "tile-label", "tile-warning", "tile-error", "tile-retry",
   "crop", "crop-stage", "crop-image", "crop-image-gliding", "crop-added", "crop-controls", "crop-formats", "crop-row", "crop-zoom", "crop-slider",
   "crop-size", "crop-note",
   "dialog", "lightbox", "lightbox-item", "lightbox-photo", "lightbox-image", "lightbox-caption",

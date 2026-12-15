@@ -9,7 +9,7 @@ import { mergeText, strings } from "../src/react/strings.js";
 import { themeVariables } from "../src/react/theme.js";
 
 const config: StudioConfig = {
-  contractVersion: 4,
+  contractVersion: 5,
   looks: [
     { id: "warm", version: 1, label: { de: "Warm", en: "Warm" } },
     { id: "hell", version: 1, label: { de: "Hell", en: "Bright" } },
@@ -242,6 +242,23 @@ const holdJobs = () => {
     reject: () => act(async () => answer(Response.json({ error: "busy" }, { status: 503 }))),
   };
 };
+const holdUploads = () => {
+  const requests: { upload: { onprogress?: (event: unknown) => void }; status: number; onload?: () => void }[] = [];
+  vi.stubGlobal(
+    "XMLHttpRequest",
+    class {
+      upload = {};
+      status = 0;
+      responseText = "";
+      open() {}
+      setRequestHeader() {}
+      send() {
+        requests.push(this);
+      }
+    },
+  );
+  return requests;
+};
 const renderHook = async () => {
   const seen = {} as { studio: Studio };
   const Probe = () => {
@@ -286,20 +303,7 @@ test("Geplante Varianten gelten nach einer Ablehnung wieder als geplant", async 
 });
 
 test("Der Vorschlag lässt sich schon während des Hochladens erstellen", async () => {
-  const requests: { upload: { onprogress?: (event: unknown) => void }; status: number; onload?: () => void }[] = [];
-  vi.stubGlobal(
-    "XMLHttpRequest",
-    class {
-      upload = {};
-      status = 0;
-      responseText = "";
-      open() {}
-      setRequestHeader() {}
-      send() {
-        requests.push(this);
-      }
-    },
-  );
+  const requests = holdUploads();
   const jobs = holdJobs();
   const seen = await renderHook();
   await act(async () => void seen.studio.choosePhoto(new File(["x"], "foto.jpg", { type: "image/jpeg" })));
@@ -325,6 +329,71 @@ test("Der Vorschlag lässt sich schon während des Hochladens erstellen", async 
     requests[1]!.onload!();
   });
   expect([seen.studio.state.step, seen.studio.error, jobs.bodies.length]).toEqual([1, "internal", 1]);
+});
+
+test("Ein eigener Hintergrund ist sofort gewählt und gilt auch für den nächsten Durchlauf", async () => {
+  const requests = holdUploads();
+  const finishUpload = (i: number, status: number) =>
+    act(async () => {
+      requests[i]!.status = status;
+      requests[i]!.onload!();
+    });
+  const jobs = holdJobs();
+  const image = new File(["x"], "wand.jpg", { type: "image/jpeg" });
+  saveSession({ step: 1, versions: [], lookId: "hell" });
+  const seen = await renderHook();
+
+  // Scheitert der Upload, ist wieder die vorige Stimmung gewählt
+  await act(async () => void seen.studio.chooseBackground(image));
+  expect(seen.studio.state.lookId).toBe("own");
+  expect(seen.studio.lookUrl("own")).toBe(seen.studio.backgroundUpload!.previewUrl);
+  await finishUpload(0, 500);
+  expect([seen.studio.state.lookId, seen.studio.error, seen.studio.backgroundUpload]).toEqual(["hell", "internal", null]);
+
+  // Der Auftrag wartet auf den Hintergrund
+  await act(async () => void seen.studio.chooseBackground(image));
+  await act(async () => void seen.studio.propose());
+  expect([seen.studio.state.step, jobs.bodies.length]).toEqual([2, 0]);
+  await finishUpload(1, 204);
+  expect(jobs.bodies).toMatchObject([{ task: "proposal", photoAssetId: "foto", lookId: "own", backgroundAssetId: "neu" }]);
+  await jobs.accept();
+
+  await act(async () => seen.studio.reset());
+  expect(seen.studio.state).toMatchObject({ step: 1, versions: [], lookId: "own", backgroundAssetId: "neu" });
+});
+
+test("Der eigene Hintergrund steht bei den Stimmungen und lässt sich abschalten", async () => {
+  saveSession({ step: 1, lookId: "own", backgroundAssetId: "wand" });
+  const { studio } = await render(<ImageStudio {...props} />);
+  const tile = studio.querySelector("[part~=look-own]")!;
+  expect(tile.getAttribute("aria-pressed")).toBe("true");
+  expect(tile.querySelector("img")?.getAttribute("src")).toBe("/api/assets/wand?w=1200");
+  await act(async () => studio.querySelector<HTMLButtonElement>("[part~=look]")!.click());
+  expect(tile.getAttribute("aria-pressed")).toBe("false");
+  await act(async () => (tile as HTMLButtonElement).click());
+  expect(tile.getAttribute("aria-pressed")).toBe("true");
+
+  // Ohne die Funktion gilt wieder die erste Stimmung
+  const view = await render(<ImageStudio {...props} features={{ ownBackground: false }} />);
+  expect(view.studio.querySelector("[part~=look-own]")).toBeNull();
+  expect(view.studio.querySelector("[part~=look]")!.getAttribute("aria-pressed")).toBe("true");
+});
+
+test("Ein Bild auf der Hintergrund-Kachel ersetzt nicht das Produktfoto", async () => {
+  holdUploads();
+  holdJobs();
+  saveSession({ step: 1, versions: [] });
+  let seen!: Studio;
+  const Probe = () => {
+    seen = useStudio();
+    return null;
+  };
+  const { studio } = await render(<ImageStudio {...props} components={{ Stepper: Probe }} />);
+  const drop = new Event("drop", { bubbles: true, cancelable: true });
+  Object.assign(drop, { dataTransfer: { files: [new File(["x"], "wand.jpg", { type: "image/jpeg" })] } });
+  await act(async () => void studio.querySelector("[part~=look-own]")!.dispatchEvent(drop));
+  expect(seen.backgroundUpload).not.toBeNull();
+  expect(seen.upload).toBeNull();
 });
 
 test("Lässt sich auf dem Server rendern", () => {

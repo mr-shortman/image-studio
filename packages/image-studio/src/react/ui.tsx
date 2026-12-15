@@ -187,32 +187,43 @@ export function DropZone({ onFile, error }: DropZoneProps) {
 
 export function FileButton(props: { onFile: (file: File) => void; tone?: ButtonTone; children: ReactNode }) {
   const { Button } = useStudioComponents();
-  const input = useRef<HTMLInputElement>(null);
+  const { open, input } = useFileInput(props.onFile);
   return (
     <>
-      <Button tone={props.tone} onClick={() => input.current?.click()}>
+      <Button tone={props.tone} onClick={open}>
         {props.children}
       </Button>
-      <input
-        ref={input}
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
-        hidden
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = ""; // dieselbe Datei soll erneut wählbar sein
-          if (file) props.onFile(file);
-        }}
-      />
+      {input}
     </>
   );
 }
 
+/** Öffnet die Dateiauswahl. `input` muss dafür irgendwo gerendert sein. */
+export function useFileInput(onFile: (file: File) => void) {
+  const ref = useRef<HTMLInputElement>(null);
+  const input = (
+    <input
+      ref={ref}
+      type="file"
+      accept="image/jpeg,image/png,image/webp"
+      hidden
+      onChange={(event) => {
+        const file = event.target.files?.[0];
+        event.target.value = ""; // dieselbe Datei soll erneut wählbar sein
+        if (file) onFile(file);
+      }}
+    />
+  );
+  return { open: () => ref.current?.click(), input };
+}
+
+/** Liegen zwei Ziele ineinander, gilt das innere. Es hat das Ereignis dann schon angenommen. */
 export function useDrop(onFile: (file: File) => void) {
   const [over, setOver] = useState(false);
   return {
     over,
     onDragOver: (event: DragEvent) => {
+      if (event.isDefaultPrevented()) return setOver(false);
       event.preventDefault();
       setOver(true);
     },
@@ -220,8 +231,9 @@ export function useDrop(onFile: (file: File) => void) {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false);
     },
     onDrop: (event: DragEvent) => {
-      event.preventDefault();
       setOver(false);
+      if (event.isDefaultPrevented()) return;
+      event.preventDefault();
       const file = event.dataTransfer.files[0];
       if (file) onFile(file);
     },

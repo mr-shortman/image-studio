@@ -6,6 +6,7 @@ import {
   CONTRACT_VERSION,
   CROP_RATIOS,
   LOCALES,
+  OWN_LOOK,
   PREVIEW_WIDTHS,
   TASKS,
   applyJob,
@@ -77,6 +78,7 @@ const imagesSchema = z
     idempotencyKey: id,
     task: z.enum(TASKS),
     lookId: z.string(),
+    backgroundAssetId: id.optional(),
     aspectRatio: z.enum(CROP_RATIOS),
     locale: z.enum(LOCALES),
     photoAssetId: id.optional(),
@@ -89,6 +91,10 @@ const imagesSchema = z
   .refine((body) => body.task === "proposal" || body.baseAssetId, "Ausgangsbild fehlt")
   .refine((body) => body.task !== "refine" || body.texts[0], "Änderungswunsch fehlt")
   .refine((body) => body.task !== "proposal" || body.photoAssetId || body.texts[0], "Foto oder Beschreibung fehlt")
+  .refine(
+    (body) => body.task !== "proposal" || body.lookId !== OWN_LOOK || body.backgroundAssetId,
+    "Eigener Hintergrund fehlt",
+  )
   .refine((body) => body.task !== "crop" || body.crop, "Zuschnitt braucht einen Rahmen")
   .refine((body) => body.task === "crop" || !body.crop, "Rahmen gibt es nur beim Zuschnitt")
   .refine((body) => body.task !== "crop" || (body.texts.length === 1 && !body.texts[0]), "Zuschnitt erwartet einen leeren Wunsch")
@@ -97,8 +103,23 @@ const imagesSchema = z
     "Zusatzformate gibt es nur beim Zuschnitt",
   );
 
-/** Was der Server je Bild zusätzlich zu den Wünschen merkt: Herkunft und vorhandenen Befund. */
-type ResultMeta = { origin: StudioResult["origin"]; review?: Review };
+/** Wovor das Produkt steht: eine Stimmung des Hosts oder der eigene Hintergrund des Nutzers. */
+type Setting = Pick<StudioResult["recipe"], "look" | "backgroundAssetId">;
+
+/** Was der Server je Bild zusätzlich zu den Wünschen merkt. Bilder von früher haben keine Kulisse gespeichert. */
+type ResultMeta = { origin: StudioResult["origin"]; review?: Review; setting?: Setting };
+
+/** Was alle Bilder eines Auftrags gemeinsam haben. */
+type Sources = {
+  photo?: Buffer;
+  /** Kulisse oder Ausgangsbild. */
+  base: Buffer;
+  /** Der eigene Hintergrund, damit die Kontrolle ihn nicht bemängelt. */
+  background?: Buffer;
+  setting: Setting;
+  wishes: string[];
+  meta: ResultMeta | null;
+};
 
 const cursorSchema = z
   .string()
@@ -111,6 +132,9 @@ type StoredJob = { updatedAt: number; job: ImagesJob };
 export function createImageStudio(options: ImageStudioOptions): ImageStudioHandler {
   if (typeof options.authorize !== "function") {
     throw new Error("image-studio: 'authorize' fehlt. Ohne Zugriffsprüfung startet der Handler nicht.");
+  }
+  if (options.looks.some((look) => look.id === OWN_LOOK)) {
+    throw new Error(`image-studio: Die id "${OWN_LOOK}" ist für den eigenen Hintergrund des Nutzers reserviert.`);
   }
   const { storage, model, database } = options;
   const basePath = options.basePath.replace(/\/+$/, "");
@@ -143,7 +167,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   const assetKey = (tenant: string, assetId: string) => `${tenant}/assets/${assetId}`;
   /** Wünsche, die zu einem Bild geführt haben. Die Kontrolle darf sie nicht als Fehler melden. */
   const wishesKey = (tenant: string, assetId: string) => `${tenant}/wishes/${assetId}`;
-  /** Herkunft und Befund eines Bildes. Der Zuschnitt beides übernehmend. */
+  /** Herkunft, Befund und Kulisse eines Bildes. Was daraus entsteht, übernimmt sie. */
   const metaKey = (tenant: string, assetId: string) => `${tenant}/meta/${assetId}`;
 
   async function loadAsset(tenant: string, assetId: string) {
@@ -220,8 +244,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 
   async function startImages(tenant: string, tenantId: string, request: Request): Promise<ImagesJob> {
     const body: ImagesRequest = await parse(request, imagesSchema);
-    const look = looks.get(body.lookId);
-    if (!look || body.texts.length > maxVariants) throw new StudioError("invalid-request");
+    const known = body.lookId === OWN_LOOK || looks.has(body.lookId);
+    if (!known || body.texts.length > maxVariants) throw new StudioError("invalid-request");
 
     // Den Rahmen prüfen, bevor ein Auftrag entsteht: ungültige Zuschnitte werden abgelehnt, nicht bezahlt
     if (body.task === "crop") {
@@ -239,39 +263,64 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     const created = await storage.putIfAbsent(jobKey(tenant, job.id), toJson(stored), "application/json");
     if (!created) return loadJob(tenant, job.id);
 
-    const work = runImages(tenant, job, body, look)
+    const work = runImages(tenant, job, body)
       .then(() => recordJob(tenant, tenantId, body.sessionId, job.id))
       .catch(report);
     options.waitUntil?.(work);
     return job;
   }
 
-  async function runImages(tenant: string, job: ImagesJob, body: ImagesRequest, look: Look) {
+  async function loadSources(tenant: string, body: ImagesRequest): Promise<Omit<Sources, "wishes"> & { earlier: string[] }> {
+    const load = async (assetId: string) => forModel((await loadAsset(tenant, assetId)).bytes);
+    const { baseAssetId, photoAssetId } = body;
+    const own = body.lookId === OWN_LOOK;
+    const look = looks.get(body.lookId);
+    const requested: Setting = {
+      look: { id: body.lookId, version: look?.version ?? 1 },
+      ...(own && body.backgroundAssetId ? { backgroundAssetId: body.backgroundAssetId } : {}),
+    };
+    if (body.task === "proposal") {
+      const [photo, base] = await Promise.all([
+        photoAssetId ? load(photoAssetId) : undefined,
+        own ? load(body.backgroundAssetId!) : forModel(look!.setImage),
+      ]);
+      return { photo, base, background: own ? base : undefined, setting: requested, meta: null, earlier: [] };
+    }
+
+    const [photo, base, meta, earlier] = await Promise.all([
+      photoAssetId ? load(photoAssetId) : undefined,
+      // Der Zuschnitt arbeitet auf dem Original in voller Auflösung, nicht auf der Modellfassung
+      body.task === "crop" ? loadAsset(tenant, baseAssetId!).then((asset) => asset.bytes) : load(baseAssetId!),
+      readJson<ResultMeta>(metaKey(tenant, baseAssetId!)),
+      readJson<string[]>(wishesKey(tenant, baseAssetId!)),
+    ]);
+    // Es gilt die Kulisse, in der das Ausgangsbild entstand. In Schritt 1 kann inzwischen eine andere gewählt sein
+    const setting = meta?.setting ?? requested;
+    // Hier braucht ihn nur noch die Kontrolle, sie kommt zur Not ohne aus
+    const background = setting.backgroundAssetId
+      ? await load(setting.backgroundAssetId).catch((error: unknown): undefined => {
+          report(error);
+        })
+      : undefined;
+    return { photo, base, background, setting, meta, earlier: earlier ?? [] };
+  }
+
+  async function runImages(tenant: string, job: ImagesJob, body: ImagesRequest) {
     // Alle Varianten teilen einen Datensatz, deshalb nacheinander schreiben
     const writes = limiter(1);
     const update = (variant: Variant, change: Partial<Variant>) => {
       Object.assign(variant, change);
       return writes(() => saveJob(tenant, job));
     };
-    const load = async (assetId: string) => forModel((await loadAsset(tenant, assetId)).bytes);
-    const sources = Promise.all([
-      body.photoAssetId ? load(body.photoAssetId) : undefined,
-      // Der Zuschnitt arbeitet auf dem Original in voller Auflösung, nicht auf der Modellfassung
-      body.task === "crop"
-        ? loadAsset(tenant, body.baseAssetId!).then((asset) => asset.bytes)
-        : body.task === "proposal"
-          ? forModel(look.setImage)
-          : load(body.baseAssetId!),
-      body.baseAssetId ? readJson<string[]>(wishesKey(tenant, body.baseAssetId)) : null,
-    ]);
+    const loading = loadSources(tenant, body);
 
     await Promise.all(
       job.variants.map(async (variant) => {
         try {
-          const [photo, base, earlierWishes] = await sources;
-          const wishes = [...(earlierWishes ?? []), variant.text].filter(Boolean);
+          const { earlier, ...shared } = await loading;
+          const sources = { ...shared, wishes: [...earlier, variant.text].filter(Boolean) };
           const result = await imageSlots(() =>
-            createImage(tenant, body, look, { photo, base, wishes }, variant, (change) => update(variant, change)),
+            createImage(tenant, body, sources, variant, (change) => update(variant, change)),
           );
           await update(variant, { status: "done", step: undefined, result });
         } catch (error) {
@@ -286,22 +335,27 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   async function createImage(
     tenant: string,
     body: ImagesRequest,
-    look: Look,
-    sources: { photo?: Buffer; base: Buffer; wishes: string[] },
+    sources: Sources,
     variant: Variant,
     update: (change: Partial<Variant>) => Promise<unknown>,
   ): Promise<StudioResult> {
-    if (body.task === "crop") return createCrop(tenant, body, look, sources, update);
-    const { photo, base, wishes } = sources;
+    if (body.task === "crop") return createCrop(tenant, body, sources, update);
+    const { photo, base, setting } = sources;
     const attempt = async (rejected?: Review) => {
       await reserveBudget(tenant, model.costPerImageUsd);
       const image = await model.generate({
         images: photo ? [photo, base] : [base],
-        prompt: buildPrompt({ task: body.task, hasPhoto: photo !== undefined, text: variant.text, rejected }),
+        prompt: buildPrompt({
+          task: body.task,
+          hasPhoto: photo !== undefined,
+          text: variant.text,
+          ownBackground: setting.backgroundAssetId !== undefined,
+          rejected,
+        }),
         aspectRatio: body.aspectRatio,
       });
       await update({ step: "checking" });
-      return { image, review: await reviewImage(photo, image, wishes, body) };
+      return { image, review: await reviewImage(sources, image, body) };
     };
 
     let best = await attempt();
@@ -315,7 +369,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       if (second && problems(second.review) < problems(best.review)) best = second;
     }
 
-    return storeResult(tenant, body, look, wishes, {
+    return storeResult(tenant, body, sources, {
       image: best.image,
       origin: model.demo ? "placeholder" : photo ? "ai-product" : "ai-full",
       review: best.review,
@@ -330,18 +384,16 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   async function createCrop(
     tenant: string,
     body: ImagesRequest,
-    look: Look,
-    sources: { photo?: Buffer; base: Buffer; wishes: string[] },
+    sources: Sources,
     update: (change: Partial<Variant>) => Promise<unknown>,
   ): Promise<StudioResult> {
-    const { photo, base, wishes } = sources;
+    const { photo, base, meta } = sources;
     const plan = await planCrop(base, body.crop!, body.aspectRatio);
-    const meta = await readJson<ResultMeta>(metaKey(tenant, body.baseAssetId!));
 
     if (!plan.extended) {
       // Weg A: reines Zuschneiden kostet nichts und ruft kein Modell auf
       await update({ step: "cropping" });
-      return storeResult(tenant, body, look, wishes, {
+      return storeResult(tenant, body, sources, {
         image: await cropBytes(base, plan),
         origin: meta?.origin ?? (photo ? "ai-product" : "ai-full"),
         review: meta?.review,
@@ -364,7 +416,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       });
       const composed = await composeExtended(image, base, plan);
       await update({ step: "checking" });
-      const review = await reviewImage(photo, composed.image, wishes, body, {
+      const review = await reviewImage(sources, composed.image, body, {
         seams: plan.seams,
         known: [...known.added, ...known.missing],
       });
@@ -388,7 +440,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     // Passt der ergänzte Rand auch nach der Korrektur nicht zum Original, ist das Ergebnis unbrauchbar
     if (failed(best)) throw new StudioError("internal", "Ergänzter Rand passt nicht zum Original");
 
-    return storeResult(tenant, body, look, wishes, {
+    return storeResult(tenant, body, sources, {
       image: best.image,
       origin: model.demo ? "placeholder" : photo ? "ai-product" : "ai-full",
       review: { added: [...known.added, ...(best.review?.added ?? [])], missing: known.missing },
@@ -396,12 +448,11 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     });
   }
 
-  /** Legt das Ergebnis als Asset an und merkt sich Wünsche, Herkunft und Befund für den späteren Zuschnitt. */
+  /** Legt das Ergebnis als Asset an und merkt sich Wünsche, Herkunft, Befund und Kulisse für alles, was daraus entsteht. */
   async function storeResult(
     tenant: string,
     body: ImagesRequest,
-    look: Look,
-    wishes: string[],
+    { setting, wishes }: Sources,
     options: { image: Buffer; origin: StudioResult["origin"]; review?: Review; extended?: boolean },
   ): Promise<StudioResult> {
     const { width, height } = await sharp(options.image).metadata();
@@ -409,7 +460,11 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     await Promise.all([
       storage.put(assetKey(tenant, assetId), options.image, "image/png"),
       writeJson(wishesKey(tenant, assetId), wishes),
-      writeJson(metaKey(tenant, assetId), { origin: options.origin, review: options.review } satisfies ResultMeta),
+      writeJson(metaKey(tenant, assetId), {
+        origin: options.origin,
+        review: options.review,
+        setting,
+      } satisfies ResultMeta),
     ]);
     return {
       assetId,
@@ -421,7 +476,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       ...(options.review && problems(options.review) > 0 ? { review: options.review } : {}),
       recipe: {
         task: body.task,
-        look: { id: look.id, version: look.version },
+        ...setting,
         aspectRatio: body.aspectRatio,
         model: model.name,
         texts: wishes,
@@ -434,15 +489,14 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 
   /** Fällt die Kontrolle aus, geht das Bild trotzdem an den Nutzer. Er prüft ohnehin selbst. */
   async function reviewImage(
-    photo: Buffer | undefined,
+    { photo, background, wishes }: Sources,
     result: Buffer,
-    wishes: string[],
     body: ImagesRequest,
     extension?: ReviewExtension,
   ) {
     if (!photo || !model.review) return undefined;
     try {
-      return await model.review({ photo, result, wishes, locale: body.locale, extension });
+      return await model.review({ photo, result, background, wishes, locale: body.locale, extension });
     } catch (error) {
       report(error);
       return undefined;

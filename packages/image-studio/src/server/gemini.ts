@@ -90,7 +90,7 @@ export function gemini(options: GeminiOptions): ImageModel {
       return Buffer.from(image.data, "base64");
     },
 
-    async review({ photo, result, wishes, locale, extension }) {
+    async review({ photo, result, background, wishes, locale, extension }) {
       const part = async (image: Buffer) => ({
         inline_data: {
           mime_type: "image/webp",
@@ -103,7 +103,13 @@ export function gemini(options: GeminiOptions): ImageModel {
             parts: [
               await part(photo),
               await part(result),
-              { text: buildReviewPrompt(wishes, locale === "de" ? "German" : "English", extension) },
+              ...(background ? [await part(background)] : []),
+              {
+                text: buildReviewPrompt(wishes, locale === "de" ? "German" : "English", {
+                  extension,
+                  ownBackground: background !== undefined,
+                }),
+              },
             ],
           },
         ],

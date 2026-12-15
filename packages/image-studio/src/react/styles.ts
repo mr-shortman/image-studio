@@ -52,8 +52,9 @@ ${c("root")} {
 .is-base:where(button:disabled) { cursor: not-allowed; }
 .is-base:where(img) { display: block; max-width: 100%; }
 
+/* min-height: 0 bis hinunter zum Inhalt: Gibt der Host eine Höhe vor, scrollt nur der Inhalt zwischen Schritten und Hauptaktion */
 ${c("root")} {
-  container: is-root is-frame / inline-size; display: flex; flex-direction: column;
+  container: is-root is-frame / inline-size; display: flex; flex-direction: column; min-height: 0;
   border: var(--_line); border-radius: var(--_radius-frame); background: var(--_surface); overflow: clip;
   color: var(--_text); font-family: var(--is-font, inherit); font-size: var(--_font-size); line-height: 1.45; text-align: start;
 }
@@ -62,7 +63,7 @@ ${c("error")} { color: var(--_danger); }
 ${c("icon")} { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Schritte: nur der Inhalt bewegt sich, die Leiste mit der Hauptaktion steht still */
-${c("view")} { flex: 1; display: flex; flex-direction: column; width: 100%; }
+${c("view")} { flex: 1; display: flex; flex-direction: column; width: 100%; min-height: 0; }
 :where(${c("view")}) > ${c("body")} { animation: is-enter .38s var(--_ease) backwards; }
 @keyframes is-enter { from { opacity: 0; translate: calc(var(--_direction, 0) * 22px) 0; } }
 @keyframes is-appear { from { opacity: 0; } }
@@ -111,7 +112,8 @@ ${c("step-dot")} { display: grid; place-items: center; width: 24px; height: 24px
 :where(${c("step-current")}) ${c("step-dot")} { background: var(--_accent); border-color: var(--_accent); color: var(--_on-accent); }
 :where(${c("step-done")}) ${c("step-dot")} { border-color: var(--_text); color: var(--_text); }
 
-${c("body")} { flex: 1; display: flex; flex-direction: column; align-items: center; gap: ${s(5)}; width: 100%; padding: ${s(6)} ${s(5)} ${s(7)}; }
+${c("body")} { flex: 1; display: flex; flex-direction: column; align-items: center; gap: ${s(5)}; width: 100%; min-height: 0; padding: ${s(6)} ${s(5)} ${s(7)}; overflow-y: auto; }
+:where(${c("body")}) > * { flex-shrink: 0; }
 ${c("heading")} { text-align: center; }
 ${c("heading-title")} { font-family: var(--is-font-heading, inherit); font-size: var(--is-heading-size, clamp(21px, 3.4cqi, 28px)); font-weight: var(--is-heading-weight, 600); line-height: 1.2; letter-spacing: -.015em; text-wrap: balance; }
 ${c("heading-title")}:focus { outline: none; }
@@ -130,7 +132,7 @@ ${c("without-photo")} { margin-top: ${s(-2)}; }
 ${c("setup")} { display: grid; gap: ${s(6)}; width: 100%; max-width: 860px; }
 ${c("source")} { position: relative; align-self: start; border: 1.5px solid transparent; border-radius: var(--_radius); overflow: hidden; background: var(--_ground); }
 ${c("source-active")} { border-color: var(--_accent); }
-${c("source-image")} { width: 100%; max-height: 440px; object-fit: cover; }
+${c("source-image")} { width: 100%; max-height: var(--is-stage-height, 440px); object-fit: cover; }
 ${c("source-caption")} { position: absolute; inset: auto 0 12px; display: flex; align-items: center; justify-content: center; gap: ${s(2)}; }
 ${c("source-progress")} { position: absolute; inset: auto 0 0; height: 4px; background: rgb(0 0 0 / .25); animation: is-appear .2s; }
 ${c("source-progress-bar")} { display: block; height: 100%; background: var(--_accent); transform-origin: 0 50%; transition: scale .25s linear; }
@@ -146,14 +148,19 @@ ${c("input")}, ${c("textarea")} {
 ${c("input")}:where(:hover:not(:focus)), ${c("textarea")}:where(:hover:not(:focus)) { border-color: var(--_muted); }
 ${c("input")}:where(:focus-visible), ${c("textarea")}:where(:focus-visible) { outline: 2px solid var(--_focus); outline-offset: -1px; }
 ${c("input")}::placeholder, ${c("textarea")}::placeholder { color: var(--_muted); opacity: 1; }
-${c("looks")} { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: ${s(2.5)}; }
-${c("look")} { display: grid; gap: ${s(1.5)}; font-size: var(--_font-small); text-align: center; color: var(--_muted); transition: color .15s, scale .18s var(--_ease); }
+${c("looks")} { display: grid; grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); gap: ${s(2.5)}; }
+${c("look")} { display: grid; align-content: start; gap: ${s(1.5)}; font-size: var(--_font-small); text-align: center; color: var(--_muted); transition: color .15s, scale .18s var(--_ease); }
 ${c("look")}${press} { scale: .97; }
-${c("look-frame")} { display: block; border-radius: var(--_radius-small); background: var(--_ground); }
+${c("look-frame")} { position: relative; display: block; border-radius: var(--_radius-small); background: var(--_ground); }
 ${c("look-image")} { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--_radius-small); outline: 1px solid var(--_border); outline-offset: -1px; }
 ${c("look")}:where(:hover) { color: var(--_text); }
 ${c("look-selected")} { color: var(--_text); font-weight: 600; }
 :where(${c("look-selected")}) ${c("look-image")} { outline: 2.5px solid var(--_accent); outline-offset: 2px; }
+${c("look-empty")} { display: grid; place-content: center; aspect-ratio: 4 / 3; border: 1.5px dashed var(--_border); border-radius: var(--_radius-small); transition: border-color .15s; }
+:where(${c("look")}:hover) ${c("look-empty")}, ${c("look-empty-active")} { border-color: var(--_accent); }
+${c("look-progress")} { position: absolute; inset: auto 6px 6px; height: 4px; border-radius: 2px; overflow: hidden; background: rgb(0 0 0 / .35); }
+${c("look-progress-bar")} { display: block; height: 100%; background: var(--_accent); transform-origin: 0 50%; transition: scale .25s linear; }
+${c("look-note")} { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: ${s(1)} ${s(3)}; margin-top: ${s(2.5)}; font-size: var(--_font-small); color: var(--_muted); }
 ${c("formats")} { display: flex; gap: ${s(1)}; padding: ${s(1)}; border-radius: var(--_radius-control); background: var(--_ground); position: relative; }
 /* Die Markierung gleitet zum gewählten Format. Der Zuschnitt bricht um und markiert deshalb jedes für sich */
 ${c("format-thumb")} { position: absolute; inset: ${s(1)} auto ${s(1)} ${s(1)}; width: calc((100% - ${s(2)} - (var(--_count) - 1) * ${s(1)}) / var(--_count)); translate: calc(var(--_index) * (100% + ${s(1)})) 0; border-radius: var(--_radius-control); background: var(--_surface); box-shadow: 0 1px 3px rgb(0 0 0 / .14); transition: translate .28s var(--_ease); }
@@ -238,31 +245,46 @@ ${c("refine-row")}:where(:has(> ${c("input")}:focus-visible)) { outline: 2px sol
 :where(${c("refine-row")}) ${c("input")} { flex: 1; padding: ${s(1.5)} ${s(3.5)}; border: 0; background: none; outline: none; }
 :where(${c("refine-row")}) ${c("button-plain")} { border-color: transparent; background: var(--_ground); }
 ${c("suggestions")} { display: flex; flex-wrap: wrap; justify-content: center; gap: ${s(2)}; }
+/* Schmaler als das Raster, sonst bleibt eine einzelne Idee in der zweiten Zeile übrig */
+:where(${c("body")}) > ${c("suggestions")} { max-width: 720px; }
 :where(${c("refine")}) ${c("suggestions")} { justify-content: flex-start; }
 ${c("suggestion")} { min-height: calc(var(--_control-height) - 8px); padding: ${s(1.25)} ${s(3.5)}; border: var(--_line); border-radius: var(--_radius-control); font-size: var(--_font-small); color: var(--_muted); transition: color .15s, border-color .15s, opacity .15s, scale .18s var(--_ease); }
 ${c("suggestion")}${press} { scale: .96; }
 ${c("suggestion")}${hover} { color: var(--_text); border-color: var(--_muted); }
 ${c("suggestion")}:where(:disabled) { opacity: .5; }
 
-${c("grid")} { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(150px, 21cqi)), 1fr)); gap: ${s(4.5)} ${s(3.5)}; width: 100%; max-width: 1080px; }
+/* Die Wurzel hält die Fläche der Kacheln in jedem Format etwa gleich, sonst bräuchten Hochformate viel mehr Höhe */
+${c("grid")} { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(150px, 16.5cqi) * sqrt(var(--_ratio))), 1fr)); gap: ${s(5)} ${s(3.5)}; width: 100%; max-width: 1080px; }
 ${c("grid-item")} { animation: is-grow .35s var(--_ease) backwards; }
 ${c("tile")} { position: relative; display: grid; align-content: start; gap: ${s(2)}; width: 100%; font-size: var(--_font-small); text-align: start; }
-${c("tile-label")} { color: var(--_muted); overflow-wrap: anywhere; }
-${c("tile-warning")} { color: var(--_warning); font-size: var(--_font-smaller); }
-${c("tile-error")} { color: var(--_danger); font-size: var(--_font-smaller); }
-${c("tile-frame")} { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: var(--_ratio); border-radius: var(--_radius); overflow: hidden; background: var(--_ground); outline: 3px solid transparent; outline-offset: 0; transition: outline-color .15s, outline-offset .2s var(--_ease), border-color .15s, color .15s, scale .2s var(--_ease); }
+${c("tile-label")} { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--_muted); line-height: 1.35; overflow-wrap: anywhere; transition: color .15s; }
+:where(${c("tile-selected")}) ${c("tile-label")} { color: var(--_text); }
+${c("tile-warning")} { color: var(--_warning); font-size: var(--_font-smaller); line-height: 1.35; }
+${c("tile-error")} { margin-top: ${s(-1)}; color: var(--_danger); font-size: var(--_font-smaller); line-height: 1.35; text-wrap: pretty; }
+${c("tile-frame")} { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: var(--_ratio); border-radius: var(--_radius); overflow: hidden; background: var(--_ground); outline: 2px solid transparent; outline-offset: 0; transition: outline-color .15s, outline-offset .2s var(--_ease), border-color .15s, color .15s, scale .2s var(--_ease); }
 ${c("tile-frame")}:where(button:active) { scale: .985; }
 ${c("tile-frame")}:where(button:focus-visible) { outline-color: var(--_focus); outline-offset: 2px; }
 ${c("tile-image")} { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: cover; }
-:where(${c("tile-frame")}) > ${c("button")} { grid-area: 1 / 1; z-index: 1; }
-:where(${c("tile-selected")}) ${c("tile-frame")} { outline: 3px solid var(--_accent); outline-offset: 2px; }
-${c("tile-tick")} { position: absolute; top: 10px; left: 10px; display: grid; place-items: center; width: 26px; height: 26px; border: 2px solid #fff; border-radius: 50%; background: rgb(0 0 0 / .25); box-shadow: 0 0 0 1px rgb(0 0 0 / .12); transition: background-color .15s; }
-:where(${c("tile-selected")}) ${c("tile-tick")} { background: var(--_accent); color: var(--_on-accent); }
+/* Fehlgeschlagen: Die ganze Kachel ist der Button, so passt die Beschriftung in jede Breite und jedes Format */
+${c("tile-retry")} {
+  grid-area: 1 / 1; z-index: 1; flex-direction: column; gap: ${s(1.5)}; width: 100%; height: 100%; padding: ${s(2)}; border: 0; border-radius: inherit;
+  background: color-mix(in oklab, var(--_surface) 72%, transparent); font-size: var(--_font-small); line-height: 1.25; white-space: normal;
+}
+${c("tile-retry")}${hover} { background: color-mix(in oklab, var(--_surface) 58%, transparent); }
+:where(${c("tile-selected")}) ${c("tile-frame")} { outline-color: var(--_accent); outline-offset: 3px; }
+${c("tile-tick")} { position: absolute; top: 10px; left: 10px; display: grid; place-items: center; width: 24px; height: 24px; border: 1.5px solid #fff; border-radius: 50%; background: rgb(0 0 0 / .16); box-shadow: 0 0 0 1px rgb(0 0 0 / .16), 0 1px 5px rgb(0 0 0 / .3); transition: background-color .15s, border-color .15s; }
+:where(${c("tile-frame")}:hover) ${c("tile-tick")} { background: rgb(0 0 0 / .34); }
+:where(${c("tile-selected")}) ${c("tile-tick")} { background: var(--_accent); border-color: var(--_accent); color: var(--_on-accent); }
 :where(${c("tile-tick")}) ${c("icon")} { width: 15px; height: 15px; stroke-width: 3; stroke-dasharray: 24; animation: is-draw .25s ease-out; }
 ${c("tile-corner")} { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--_surface); box-shadow: var(--_shadow); transition: scale .18s var(--_ease), color .15s; }
 ${c("tile-corner")}${hover} { scale: 1.08; }
 ${c("tile-corner")}${press} { scale: .92; }
-${c("tile-corners")} { position: absolute; top: 6px; right: 6px; display: grid; gap: ${s(1.5)}; }
+${c("tile-corners")} { position: absolute; top: 6px; right: 6px; display: flex; gap: ${s(1)}; transition: opacity .15s; }
+/* Mit der Maus stehen die Werkzeuge erst bei Bedarf über dem Bild, sonst verdecken sie das Produkt. Ohne Maus immer */
+@media (hover: hover) {
+  :where(${c("tile")}:not(:hover, :focus-within)) > ${c("tile-corners")} { opacity: 0; }
+  :where(${c("tile-corners")}) ${c("tile-corner")} { width: 32px; height: 32px; }
+}
 :where(${c("tile-corners")}) ${c("tile-corner")} { position: static; }
 :where(${c("tile-corner")}) ${c("icon")} { width: 17px; height: 17px; }
 :where(${c("tile-planned")}, ${c("tile-add")}) ${c("tile-frame")} { border: 1.5px dashed var(--_border); background: none; }
@@ -276,6 +298,8 @@ ${c("tile-corners")} { position: absolute; top: 6px; right: 6px; display: grid; 
 ${c("tile-add")}:where(:disabled) { opacity: .4; }
 
 ${c("actions")} { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: ${s(2)}; width: 100%; padding: ${s(3)} ${s(5)}; border-top: var(--_line); background: var(--_surface); }
+/* Ohne Fläche zählt bei "Zurück" die Schrift als Kante, sie steht bündig mit dem Inhalt darüber */
+:where(${c("actions")}) > ${c("button-quiet")}:where(:first-child) { margin-inline-start: ${s(-4.5)}; }
 ${c("actions-hint")} { flex: 1; padding-inline: ${s(2)}; color: var(--_muted); font-size: var(--_font-small); text-align: end; }
 
 ${c("dialog")} { width: min(1180px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); margin: auto; border-radius: var(--_radius); background: var(--_surface); color: var(--_text); overflow: hidden auto; }
@@ -321,6 +345,7 @@ ${c("crop-note")} { color: var(--_warning); font-size: var(--_font-small); }
 @container is-root (min-width: 700px) {
   ${c("setup")} { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: ${s(9)}; padding-top: ${s(2)}; }
   ${c("body")}, ${c("skeleton")}:where(:not(${c("skeleton-runs")})) { padding-inline: ${s(8)}; }
+  :where(${c("view")}) > ${c("actions")} { padding-inline: ${s(8)}; }
   ${c("editor")} { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: center; gap: ${s(9)}; }
   ${c("stage")} { justify-self: end; }
   ${c("wait-tip")} { max-width: 34ch; }

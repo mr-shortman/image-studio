@@ -164,6 +164,44 @@ describe("Ablauf", () => {
     expect(reviewed).toHaveLength(0);
   });
 
+  it("stellt das Produkt vor den eigenen Hintergrund und bemängelt ihn nirgends", async () => {
+    const { model, generated, reviewed } = fakeModel();
+    const studio = setup({ model });
+    const photoAssetId = await upload(studio, await picture("red"));
+    const backgroundAssetId = await upload(studio, await picture("#00ff00"));
+    const isGreen = async (image: Buffer | undefined) => {
+      const [r, g, b] = await sharp(image).resize(1, 1).removeAlpha().raw().toBuffer();
+      return r! < 40 && g! > 200 && b! < 40;
+    };
+
+    const own = { photoAssetId, lookId: "own", backgroundAssetId };
+    const base = (await run(studio, own)).variants[0]!.result!;
+    expect(base.recipe).toMatchObject({ look: { id: "own" }, backgroundAssetId });
+    expect(await isGreen(generated[0]!.images[1])).toBe(true);
+    expect(generated[0]!.prompt).toContain("background the shop owner chose");
+    expect(generated[0]!.prompt).not.toContain("empty photo set");
+
+    // Inzwischen ist in Schritt 1 eine Stimmung gewählt. Das Ausgangsbild behält seinen Hintergrund
+    const refine = { photoAssetId, task: "refine", baseAssetId: base.assetId, texts: ["heller"] };
+    const refined = (await run(studio, refine)).variants[0]!.result!;
+    expect(refined.recipe).toMatchObject({ look: { id: "own" }, backgroundAssetId });
+    expect(generated[1]!.prompt).toContain("do not count as invented");
+    for (const { background } of reviewed) expect(await isGreen(background)).toBe(true);
+
+    const usual = (await run(studio, { photoAssetId, backgroundAssetId })).variants[0]!.result!;
+    expect(usual.recipe.backgroundAssetId).toBeUndefined();
+    expect(reviewed.at(-1)!.background).toBeUndefined();
+    expect(generated.at(-1)!.prompt).toContain("empty photo set");
+  });
+
+  it("nimmt keinen fremden oder fehlenden Hintergrund und reserviert seine id", async () => {
+    const studio = setup();
+    expect((await start(studio, { texts: ["Tulpen"], lookId: "own" })).status).toBe(400);
+    const job = await run(studio, { texts: ["Tulpen"], lookId: "own", backgroundAssetId: randomUUID() });
+    expect(job.variants[0]).toMatchObject({ status: "failed", error: "not-found" });
+    expect(() => setup({ looks: [{ ...defaultLooks[0]!, id: "own" }] })).toThrow(/reserviert/);
+  });
+
   it("lässt einzelne Fehler die anderen Varianten nicht stören und verrät keine Interna", async () => {
     const { model } = fakeModel();
     const studio = setup({

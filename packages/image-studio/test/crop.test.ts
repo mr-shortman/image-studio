@@ -474,7 +474,7 @@ describe("Befunde und Aufträge beim Ergänzen", () => {
     expect(prompt).toContain("grey area at the left and right");
     expect(prompt).not.toContain("photo part on the left");
     expect(prompt).not.toContain("was rejected");
-    expect(buildReviewPrompt([], "German", { seams, known: ["Vase"] })).toContain('do not report again: "Vase"');
+    expect(buildReviewPrompt([], "German", { extension: { seams, known: ["Vase"] } })).toContain('do not report again: "Vase"');
   });
 
   it("ergänzt im Demo-Modus jede Standard-Stimmung", async () => {

@@ -205,10 +205,12 @@ describe("Durchläufe auf dem Server", () => {
         },
       },
     };
-    const state = { ...EMPTY_STATE, text: "a\0b\ud83d", versions: [shot] };
+    const background = { lookId: "own", backgroundAssetId: randomUUID() };
+    const state = { ...EMPTY_STATE, ...background, text: "a\0b\ud83d", versions: [shot] };
     expect((await call(studio, "PUT", `/sessions/${id}`, write(state))).status).toBe(200);
     const saved = (await database.getSession("a", id))!.state;
     expect(saved.text).toBe("ab�");
+    expect(saved).toMatchObject(background);
     expect(saved.versions[0]!.variant!.result!.url).toBe(`/api/studio/assets/${assetId}`);
   });
 });

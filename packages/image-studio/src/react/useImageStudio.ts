@@ -23,6 +23,8 @@ export type StudioFeatures = {
   withoutPhoto: boolean;
   /** Feld für einen besonderen Wunsch in Schritt 1. */
   wish: boolean;
+  /** Eigenes Bild als Hintergrund hochladen, zusätzlich zu den Stimmungen des Servers. */
+  ownBackground: boolean;
   /** Schritt 3. Ohne ihn wird das Bild aus Schritt 2 direkt übernommen. */
   variants: boolean;
 };
@@ -81,8 +83,11 @@ export type Studio = {
   /** Schritt 1: Läuft gerade ein Upload, stehen hier die lokale Vorschau und der übertragene Anteil (0 bis 1). */
   upload: { previewUrl: string; progress: number } | null;
   choosePhoto: (file: File) => Promise<void>;
+  /** Dasselbe für den eigenen Hintergrund. Er ist sofort gewählt, state.lookId ist dann OWN_LOOK. */
+  backgroundUpload: { previewUrl: string; progress: number } | null;
+  chooseBackground: (file: File) => Promise<void>;
   update: (change: Partial<Pick<SessionState, "lookId" | "aspectRatio" | "text" | "withoutPhoto">>) => void;
-  /** Geht auch, während das Foto noch hochlädt. */
+  /** Geht auch, während Foto oder Hintergrund noch hochladen. */
   propose: () => Promise<boolean>;
 
   /** Schritt 2: die angezeigte Version. */
@@ -121,6 +126,7 @@ export type Studio = {
   /** Beginnt einen neuen Durchlauf, der bisherige bleibt in der Liste. */
   reset: () => void;
 
+  /** Bild einer Stimmung, mit OWN_LOOK das des eigenen Hintergrunds. */
   lookUrl: (lookId: string) => string;
   previewUrl: (assetId: string, width: PreviewWidth) => string;
   /** Formatierte Kosten für n Bilder oder nichts, wenn der Server sie nicht zeigt. */
@@ -131,7 +137,10 @@ export type Studio = {
 export function useImageStudio(options: StudioOptions): Studio {
   const { locale = "de", sidebar = true } = options;
   const text = mergeText(strings[locale], options.text);
-  const features = override<StudioFeatures>({ withoutPhoto: true, wish: true, variants: true }, options.features);
+  const features = override<StudioFeatures>(
+    { withoutPhoto: true, wish: true, ownBackground: true, variants: true },
+    options.features,
+  );
   const aspectRatios = options.aspectRatios?.length ? options.aspectRatios : ASPECT_RATIOS;
 
   const { api, config, store, list, fail, loadError, reload } = useSessions({
@@ -148,6 +157,7 @@ export function useImageStudio(options: StudioOptions): Studio {
     session: list ? store?.get(list.openId) : undefined,
     locale,
     defaultLook: options.defaultLook,
+    ownBackground: features.ownBackground,
     aspectRatios,
     ideas: text.variantIdeas,
     fail,
@@ -210,7 +220,6 @@ export function useImageStudio(options: StudioOptions): Studio {
           .trim(),
       ),
     finish: (results = chosen) => finish(results),
-    lookUrl: api.lookUrl,
     previewUrl: api.previewUrl,
     cost: (images) =>
       config?.costPerImageUsd === undefined || images === 0

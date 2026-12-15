@@ -63,6 +63,7 @@ export const PUT = studio.fetch;
 - Eine reine Vite-App braucht ein kleines Backend, siehe [examples/vite/server.ts](examples/vite/server.ts).
 - Die Beispiele lassen jeden zu (`authorize`) und lauschen deshalb nur auf `localhost`.
 - Eigene Stimmungen: `looks` um `{ id, version, label, setImage }` ergänzen. `setImage` ist das Bild einer leeren Kulisse.
+- Nutzer können in Schritt 1 auch ein eigenes Bild als Hintergrund hochladen. `features={{ ownBackground: false }}` schaltet das ab.
 
 ### Seitenleiste und Datenbank
 
@@ -101,7 +102,7 @@ Von wenig nach viel. Alles lässt sich kombinieren, und `pnpm dev` zeigt jede St
 <ImageStudio
   theme={{ accent: "var(--primary)", radius: "4px", radiusControl: "4px", space: "3px", colorScheme: "light" }}
   text={{ photoTitle: "Welches Produkt möchten Sie zeigen?", errors: { busy: "Bitte gleich noch einmal." } }}
-  features={{ variants: false, withoutPhoto: false, wish: false }}
+  features={{ variants: false, withoutPhoto: false, wish: false, ownBackground: false }}
   aspectRatios={["4:5", "1:1"]}
 />
 ```
@@ -111,7 +112,8 @@ Von wenig nach viel. Alles lässt sich kombinieren, und `pnpm dev` zeigt jede St
 - Alle Texte stehen in [strings.ts](packages/image-studio/src/react/strings.ts). `locale` bleibt `"de"` oder `"en"` und bestimmt auch die Sprache der Bildkontrolle.
 - Ohne `variants` wird das Bild aus Schritt 2 direkt übernommen.
 - Hinweise während der Wartezeit stehen in `text.waitingTips`, die angekündigte Dauer in `text.creatingLead`. Den Bereich ersetzt `components.Waiting`.
-- Das Studio füllt eine vorgegebene Höhe aus, z. B. `style={{ height: "100%" }}`. Die Mindesthöhe regelt `theme.minHeight`.
+- Das Studio füllt eine vorgegebene Höhe aus, z. B. `style={{ height: "100%" }}`. Passt ein Schritt nicht hinein, scrollt nur sein Inhalt,
+  die Hauptaktion bleibt stehen. Die Mindesthöhe regelt `theme.minHeight`, die größte Höhe der Bilder `theme.stageHeight`.
 
 ### Einzelne Elemente
 
