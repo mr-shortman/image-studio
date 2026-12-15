@@ -3,6 +3,8 @@ import type {
   ImagesJob,
   ImagesRequest,
   PreviewWidth,
+  SessionPage,
+  SessionWrite,
   StudioConfig,
   UploadTicket,
 } from "../contract/index.js";
@@ -19,6 +21,7 @@ export class ApiError extends Error {
 }
 
 const POLL_MS = 900;
+const OFFLINE_POLL_MS = 5000;
 
 export type Api = ReturnType<typeof createApi>;
 
@@ -41,12 +44,13 @@ export function createApi(endpoint: string) {
   }
   const get = async <T>(path: string, signal: AbortSignal) =>
     (await send(root + path, { signal })).json() as Promise<T>;
-  const post = async <T>(path: string, body: unknown) =>
+  const write = async <T>(method: "POST" | "PUT", path: string, body: unknown, keepalive = false) =>
     (
       await send(root + path, {
-        method: "POST",
+        method,
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
+        keepalive,
       })
     ).json() as Promise<T>;
   /** Der Server nennt Pfade relativ zu seiner eigenen Adresse, der Speicher auch vollständige URLs. */
@@ -58,25 +62,34 @@ export function createApi(endpoint: string) {
     previewUrl: (assetId: string, width: PreviewWidth) => `${root}/assets/${assetId}?w=${width}`,
     config: (signal: AbortSignal) => get<StudioConfig>("/config", signal),
     start: (request: Omit<ImagesRequest, "idempotencyKey">) =>
-      post<ImagesJob>("/jobs", { ...request, idempotencyKey: crypto.randomUUID() }),
+      write<ImagesJob>("POST", "/jobs", { ...request, idempotencyKey: crypto.randomUUID() }),
+    sessions: (query: Record<string, string>, signal: AbortSignal) =>
+      get<SessionPage>(`/sessions?${new URLSearchParams(query)}`, signal),
+    /** keepalive: Die Anfrage geht auch dann noch raus, wenn der Nutzer die Seite gerade schließt. */
+    saveSession: (id: string, session: SessionWrite, keepalive: boolean) =>
+      write<{ updatedAt: number }>("PUT", `/sessions/${id}`, session, keepalive),
     async upload(file: Blob): Promise<string> {
-      const ticket = await post<UploadTicket>("/uploads", { contentType: file.type, size: file.size });
+      const ticket = await write<UploadTicket>("POST", "/uploads", { contentType: file.type, size: file.size });
       const { url, method, headers } = ticket.upload;
       await send(absolute(url), { method, headers, body: file });
       return ticket.assetId;
     },
-    /** Fragt einen Job ab, bis er fertig ist. Kurze Verbindungsabbrüche werden überbrückt. */
+    /**
+     * Fragt einen Job ab, bis er fertig ist. Ohne Verbindung wird weiter versucht: Der Server arbeitet
+     * auch ohne uns, ein zugeklappter Laptop darf kein Bild kosten.
+     */
     async follow(jobId: string, signal: AbortSignal, onChange: (job: ImagesJob) => void): Promise<void> {
-      for (let failures = 0; ; ) {
+      for (;;) {
+        let wait = POLL_MS;
         try {
           const job = await get<ImagesJob>(`/jobs/${jobId}`, signal);
-          failures = 0;
           onChange(job);
           if (job.status !== "running") return;
         } catch (error) {
-          if (!(error instanceof ApiError) || error.code !== "offline" || ++failures > 5) throw error;
+          if (!(error instanceof ApiError) || error.code !== "offline") throw error;
+          wait = OFFLINE_POLL_MS;
         }
-        await new Promise((done) => setTimeout(done, POLL_MS));
+        await new Promise((done) => setTimeout(done, wait));
         signal.throwIfAborted();
       }
     },

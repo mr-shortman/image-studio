@@ -6,6 +6,10 @@ const PATHS = {
   plus: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6 6 18",
   expand: "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5",
+  menu: "M4 7h16M4 12h16M4 17h10",
+  chevron: "m9 6 6 6-6 6",
+  archive: "M4 5h16v4H4zM5.5 9v10h13V9M10 13h4",
+  restore: "M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3",
   retry: "M19 12a7 7 0 1 1-2.2-5.1M19 4v4h-4",
 } as const;
 

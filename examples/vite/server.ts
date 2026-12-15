@@ -2,13 +2,22 @@
 import { createServer } from "node:http";
 import { getRequestListener } from "@hono/node-server";
 import { Hono } from "hono";
-import { createImageStudio, defaultLooks, demoModel, fileStorage, gemini, r2Storage } from "image-studio/server";
+import { createImageStudio, defaultLooks, demoModel, fileStorage, gemini, postgresDatabase, r2Storage } from "image-studio/server";
+import { Pool } from "pg";
 import { createServer as createVite } from "vite";
 
 const port = Number(process.env.PORT ?? 5180);
 
-const { GEMINI_API_KEY, R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_JURISDICTION, R2_PREFIX } =
-  process.env;
+const {
+  GEMINI_API_KEY,
+  DATABASE_URL,
+  R2_ACCOUNT_ID,
+  R2_BUCKET,
+  R2_ACCESS_KEY_ID,
+  R2_SECRET_ACCESS_KEY,
+  R2_JURISDICTION,
+  R2_PREFIX,
+} = process.env;
 
 // R2, sobald Zugangsdaten in der Umgebung stehen, sonst die lokale Platte
 const storage = R2_BUCKET
@@ -26,6 +35,8 @@ const studio = createImageStudio({
   basePath: "/api/image-studio",
   looks: defaultLooks,
   storage,
+  // Ohne Datenbank bleiben die Durchläufe im Browser des Nutzers
+  ...(DATABASE_URL ? { database: postgresDatabase({ client: new Pool({ connectionString: DATABASE_URL }) }) } : {}),
   authorize: () => ({ tenantId: "demo" }), // Nur für die lokale Demo: hier gehört deine Anmeldung hin
   model: GEMINI_API_KEY ? gemini({ apiKey: GEMINI_API_KEY }) : demoModel(),
   showCosts: true,

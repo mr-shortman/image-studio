@@ -1,8 +1,31 @@
-import type { ErrorCode, Locale, VariantStep } from "../contract/index.js";
+import type { ErrorCode, Locale, SessionStatus, VariantStep } from "../contract/index.js";
 
 const de = {
   steps: ["Foto", "Vorschlag", "Varianten"] as [string, string, string],
   progress: "Fortschritt",
+
+  // Seitenleiste
+  runs: "Deine Bilder",
+  newRun: "Neues Bild",
+  noRuns: "Hier findest du wieder, was du angefangen hast.",
+  workingRuns: "In Arbeit",
+  archive: "Archiv",
+  archiveEmpty: "Noch nichts archiviert.",
+  archiveRun: "Archivieren",
+  unarchiveRun: "Zurückholen",
+  showOlder: "Ältere anzeigen",
+  fresh: "Neu",
+  onlyHere: "Nur in diesem Browser gespeichert.",
+  unsaved: "Gerade wird nicht gespeichert. Wir versuchen es weiter.",
+  status: {
+    draft: "Angefangen",
+    working: "Bilder entstehen",
+    failed: "Hat nicht geklappt",
+    review: "Vorschlag ansehen",
+    plan: "Varianten planen",
+    pick: "Bilder auswählen",
+    done: "Übernommen",
+  } satisfies Record<SessionStatus, string>,
 
   // Schritt 1
   photoTitle: "Welches Produkt möchtest du zeigen?",
@@ -106,6 +129,27 @@ export type Strings = typeof de;
 const en: Strings = {
   steps: ["Photo", "Proposal", "Variants"],
   progress: "Progress",
+  runs: "Your images",
+  newRun: "New image",
+  noRuns: "Anything you start will show up here.",
+  workingRuns: "In progress",
+  archive: "Archive",
+  archiveEmpty: "Nothing archived yet.",
+  archiveRun: "Archive",
+  unarchiveRun: "Bring back",
+  showOlder: "Show older",
+  fresh: "New",
+  onlyHere: "Saved in this browser only.",
+  unsaved: "Not saving right now. We keep trying.",
+  status: {
+    draft: "Started",
+    working: "Creating images",
+    failed: "Did not work",
+    review: "View proposal",
+    plan: "Plan variants",
+    pick: "Choose images",
+    done: "Used",
+  },
   photoTitle: "Which product would you like to show?",
   photoLead: "A phone photo is enough. We redo background and light.",
   drop: "Drop a photo here",

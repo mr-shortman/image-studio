@@ -3,16 +3,19 @@ import { createPortal } from "react-dom";
 import type { Locale, StudioResult } from "../contract/index.js";
 import { strings } from "./strings.js";
 import type { StudioErrorCode } from "./api.js";
+import { sidebarCss } from "./sidebar-styles.js";
+import { Studio } from "./Studio.js";
 import { css } from "./styles.js";
-import { Wizard } from "./Wizard.js";
 
 export type ImageStudioProps = {
   /** Adresse des Server-Handlers, z. B. "/api/image-studio". */
   endpoint: string;
   locale?: Locale;
-  /** Die id trennt begonnene Sitzungen verschiedener Produkte. */
+  /** Die Seitenleiste zeigt nur Durchläufe mit derselben id. */
   product?: { id?: string };
   defaultLook?: string;
+  /** Seitenleiste mit allen Durchläufen. false blendet sie aus, es geht dann mit dem letzten Durchlauf weiter. */
+  sidebar?: boolean;
   /** Der Nutzer übernimmt ein oder mehrere Bilder. Ein zurückgegebenes Promise hält den Button im Ladezustand. */
   onSelect: (results: StudioResult[]) => void | Promise<void>;
   onError?: (error: { code: StudioErrorCode }) => void;
@@ -34,14 +37,14 @@ export function ImageStudio({ className, style, ...props }: ImageStudioProps) {
     // Im Strict Mode läuft der Effekt zweimal, ein Shadow Root lässt sich aber nur einmal anlegen
     const shadow = element.shadowRoot ?? element.attachShadow({ mode: "open" });
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync(css);
+    sheet.replaceSync(css + sidebarCss);
     shadow.adoptedStyleSheets = [sheet];
     setRoot(shadow);
   }, []);
 
   return (
     <div ref={host} className={className} style={{ display: "block", minHeight: 560, ...style }}>
-      {root && createPortal(<Wizard {...props} text={strings[props.locale ?? "de"]} />, root)}
+      {root && createPortal(<Studio {...props} text={strings[props.locale ?? "de"]} />, root)}
     </div>
   );
 }

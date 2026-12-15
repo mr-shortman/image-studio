@@ -1,184 +1,82 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  AspectRatio,
-  ImagesJob,
-  Locale,
-  StudioConfig,
-  StudioResult,
-  Variant,
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  currentVersion,
+  isPlanned,
+  type ImagesJob,
+  type Locale,
+  type SessionState,
+  type Shot,
+  type StudioConfig,
+  type StudioResult,
 } from "../contract/index.js";
-import { ApiError, createApi, type StudioErrorCode } from "./api.js";
+import { ApiError, type Api, type StudioErrorCode } from "./api.js";
+import type { SessionStore } from "./session-store.js";
 
-export type Step = 1 | 2 | 3;
-
-/** Ein Bild, das entsteht oder fertig ist. jobId fehlt, solange es nur geplant ist. */
-export type Shot = {
-  id: string;
-  text: string;
-  jobId?: string;
-  index?: number;
-  variant?: Pick<Variant, "status" | "step" | "error" | "result">;
-};
-
-export type WizardState = {
-  step: Step;
-  photoAssetId?: string;
-  withoutPhoto: boolean;
-  lookId?: string;
-  aspectRatio: AspectRatio;
-  text: string;
-  /** Vorschlag und alle Änderungen daran, die neueste zuletzt. */
-  versions: Shot[];
-  currentId?: string;
-  /** Das Bild, zu dem die Varianten gehören. */
-  approvedId?: string;
-  shots: Shot[];
-  selected: string[];
-};
-
-const INITIAL: WizardState = {
-  step: 1,
-  withoutPhoto: false,
-  aspectRatio: "1:1",
-  text: "",
-  versions: [],
-  shots: [],
-  selected: [],
-};
 const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
 const PLANNED_AT_START = 3;
 
 const newShot = (text: string): Shot => ({ id: crypto.randomUUID(), text });
-export const isPlanned = (shot: Shot) => !shot.jobId && !shot.variant;
-export const isRunning = (shot: Shot) => shot.variant?.status === "running";
 
+/** Die Schritte eines Durchlaufs. Für jeden geöffneten Durchlauf gibt es eine eigene Instanz. */
 export function useWizard(options: {
-  endpoint: string;
+  api: Api;
+  config: StudioConfig;
+  store: SessionStore;
+  sessionId: string;
+  saved: SessionState;
   locale: Locale;
-  productId?: string;
   defaultLook?: string;
   ideas: string[];
-  onError?: (error: { code: StudioErrorCode }) => void;
+  fail: (reason: unknown) => StudioErrorCode;
 }) {
-  const { endpoint, locale, defaultLook, ideas } = options;
-  const storageKey = `image-studio:2:${endpoint}:${options.productId ?? ""}`;
-  const api = useMemo(() => createApi(endpoint), [endpoint]);
-  const [config, setConfig] = useState<StudioConfig | null>(null);
-  const [loadError, setLoadError] = useState<StudioErrorCode | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<WizardState>(INITIAL);
+  const { api, config, store, sessionId, saved, locale, ideas, fail } = options;
   const [upload, setUpload] = useState<{ previewUrl: string } | null>(null);
   const [error, setError] = useState<StudioErrorCode | null>(null);
   const [submitting, setSubmitting] = useState(false);
-
-  const lifetime = useRef(new AbortController());
   const uploadRun = useRef(0);
-  const onError = useRef(options.onError);
-  onError.current = options.onError;
+  const previewUrl = useRef<string>(undefined);
 
-  const patch = useCallback((change: Partial<WizardState>) => setState((s) => ({ ...s, ...change })), []);
-  const fail = useCallback((reason: unknown): StudioErrorCode => {
-    const code = reason instanceof ApiError ? reason.code : "internal";
-    onError.current?.({ code });
-    return code;
-  }, []);
+  // Eine Stimmung kann es beim Host inzwischen nicht mehr geben
+  const known = (lookId: string | undefined) => config.looks.some((look) => look.id === lookId);
+  const state: SessionState = {
+    ...saved,
+    lookId: [saved.lookId, options.defaultLook].find(known) ?? config.looks[0]?.id,
+  };
 
-  /** Überträgt den Stand eines Jobs auf alle zugehörigen Bilder. */
-  const applyJob = useCallback((job: ImagesJob) => {
-    const update = (shot: Shot): Shot => {
-      const variant = shot.jobId === job.id ? job.variants[shot.index ?? 0] : undefined;
-      if (!variant) return shot;
-      const { status, step, error: variantError, result } = variant;
-      return { ...shot, variant: { status, step, error: variantError, result } };
-    };
-    setState((s) => {
-      const shots = s.shots.map(update);
-      // Frisch fertige Varianten sind vorausgewählt, abwählen geht schneller als suchen
-      const fresh = shots.flatMap((shot, i) =>
-        shot.variant?.result && !s.shots[i]?.variant?.result ? [shot.variant.result.assetId] : [],
-      );
-      return {
-        ...s,
-        versions: s.versions.map(update),
-        shots,
-        selected: fresh.length ? [...new Set([...s.selected, ...fresh])] : s.selected,
-      };
-    });
-  }, []);
-
-  const follow = useCallback(
-    async (jobId: string, signal: AbortSignal) => {
-      try {
-        await api.follow(jobId, signal, applyJob);
-      } catch (reason) {
-        if (signal.aborted) return;
-        const code = fail(reason);
-        const stop = (shot: Shot): Shot =>
-          shot.jobId === jobId && isRunning(shot)
-            ? { ...shot, variant: { status: "failed", error: code === "offline" ? "timeout" : code } }
-            : shot;
-        setState((s) => ({ ...s, versions: s.versions.map(stop), shots: s.shots.map(stop) }));
-      }
-    },
-    [api, applyJob, fail],
+  const setState = useCallback(
+    (update: (state: SessionState) => SessionState) => store.update(sessionId, update),
+    [store, sessionId],
   );
+  const patch = useCallback((change: Partial<SessionState>) => setState((s) => ({ ...s, ...change })), [setState]);
 
-  // Konfiguration laden und eine begonnene Sitzung nach dem Neuladen fortsetzen
-  useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    setLoadError(null);
-    api
-      .config(controller.signal)
-      .then((loaded) => {
-        const saved = readSaved(storageKey);
-        const start = saved ?? INITIAL;
-        const known = (lookId: string | undefined) => loaded.looks.some((look) => look.id === lookId);
-        const lookId = [start.lookId, defaultLook].find(known) ?? loaded.looks[0]?.id;
-        setState({ ...start, lookId });
-        setConfig(loaded);
-        const running = [...start.versions, ...start.shots].filter(isRunning);
-        for (const jobId of new Set(running.map((shot) => shot.jobId))) {
-          if (jobId) void follow(jobId, controller.signal);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!controller.signal.aborted) setLoadError(fail(reason));
-      });
-    return () => controller.abort();
-  }, [api, attempt, defaultLook, fail, follow, storageKey]);
-
-  useEffect(() => {
-    if (config) save(storageKey, state);
-  }, [config, state, storageKey]);
-
-  const current = state.versions.find((shot) => shot.id === state.currentId) ?? state.versions.at(-1);
+  const current = currentVersion(state);
   const approved = state.versions.find((shot) => shot.id === state.approvedId)?.variant?.result;
-  const maxVariants = config?.limits.maxVariants ?? 8;
+  const { maxVariants } = config.limits;
+
+  useEffect(() => () => URL.revokeObjectURL(previewUrl.current ?? ""), []);
 
   const choosePhoto = async (file: File) => {
     setError(null);
-    if (!ACCEPTED.includes(file.type)) {
-      onError.current?.({ code: "unsupported-image" });
-      return setError("unsupported-image");
-    }
+    if (!ACCEPTED.includes(file.type)) return setError(fail(new ApiError("unsupported-image")));
     const run = ++uploadRun.current;
-    const previewUrl = URL.createObjectURL(file);
-    setUpload({ previewUrl });
+    URL.revokeObjectURL(previewUrl.current ?? "");
+    previewUrl.current = URL.createObjectURL(file);
+    setUpload({ previewUrl: previewUrl.current });
     try {
       const photoAssetId = await api.upload(file);
       if (run !== uploadRun.current) return;
-      setState((s) => ({
-        ...INITIAL,
-        photoAssetId,
-        lookId: s.lookId,
-        aspectRatio: s.aspectRatio,
-      }));
+      const session = store.get(sessionId);
+      const isOpen = store.getSnapshot().openId === sessionId;
+      if (session && session.state.versions.length === 0) {
+        setState((s) => ({ ...s, photoAssetId, withoutPhoto: false, text: s.withoutPhoto ? "" : s.text }));
+      } else {
+        // Zu diesem Durchlauf gibt es schon Bilder. Das neue Foto bekommt einen eigenen, damit sie erhalten bleiben
+        store.create({ photoAssetId, lookId: state.lookId, aspectRatio: state.aspectRatio }, isOpen);
+      }
     } catch (reason) {
       if (run === uploadRun.current) setError(fail(reason));
     } finally {
       if (run === uploadRun.current) setUpload(null);
-      URL.revokeObjectURL(previewUrl);
     }
   };
 
@@ -186,6 +84,7 @@ export function useWizard(options: {
     lookId: state.lookId!,
     aspectRatio: state.aspectRatio,
     locale,
+    sessionId,
     ...(state.photoAssetId ? { photoAssetId: state.photoAssetId } : {}),
   });
 
@@ -196,7 +95,6 @@ export function useWizard(options: {
     try {
       const job = await api.start(request);
       accept(job);
-      void follow(job.id, lifetime.current.signal);
       return true;
     } catch (reason) {
       setError(fail(reason));
@@ -208,7 +106,7 @@ export function useWizard(options: {
 
   const addVersion = (text: string) => (job: ImagesJob) => {
     const shot: Shot = { ...newShot(text), jobId: job.id, index: 0, variant: { status: "running", step: "generating" } };
-    setState((s) => ({ ...s, step: 2, versions: [...s.versions, shot], currentId: shot.id }));
+    store.started(sessionId, (s) => ({ ...s, step: 2, versions: [...s.versions, shot], currentId: shot.id }));
   };
 
   const propose = () =>
@@ -225,7 +123,7 @@ export function useWizard(options: {
     if (!current) return;
     const { id, text } = current;
     const previous = state.versions[state.versions.findIndex((shot) => shot.id === id) - 1]?.variant?.result;
-    const drop = (job: ImagesJob) => {
+    const replace = (job: ImagesJob) => {
       setState((s) => ({ ...s, versions: s.versions.filter((shot) => shot.id !== id) }));
       addVersion(text)(job);
     };
@@ -233,7 +131,7 @@ export function useWizard(options: {
       previous
         ? { ...common(), task: "refine", baseAssetId: previous.assetId, texts: [text] }
         : { ...common(), task: "proposal", texts: [text] },
-      drop,
+      replace,
     );
   };
 
@@ -263,7 +161,7 @@ export function useWizard(options: {
     return submit(
       { ...common(), task: "variants", baseAssetId: approved.assetId, texts: shots.map((shot) => shot.text.trim()) },
       (job) =>
-        setState((s) => ({
+        store.started(sessionId, (s) => ({
           ...s,
           shots: s.shots.map((shot) => {
             const index = positions.get(shot.id);
@@ -278,8 +176,6 @@ export function useWizard(options: {
   return {
     api,
     config,
-    loadError,
-    reload: () => setAttempt((n) => n + 1),
     state,
     patch,
     upload,
@@ -314,24 +210,10 @@ export function useWizard(options: {
     results: [approved, ...state.shots.map((shot) => shot.variant?.result)].filter(
       (result): result is StudioResult => result !== undefined,
     ),
-    reset: () => setState((s) => ({ ...INITIAL, lookId: s.lookId, aspectRatio: s.aspectRatio })),
+    /** Merkt sich, dass die Bilder beim Host angekommen sind. */
+    markTakenOver: () => patch({ takenOver: true }),
+    startOver: () => store.create(),
   };
 }
 
 export type Wizard = ReturnType<typeof useWizard>;
-
-function readSaved(key: string): WizardState | null {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(key) ?? "null") as WizardState | null;
-    return saved && Array.isArray(saved.versions) && Array.isArray(saved.shots) ? { ...INITIAL, ...saved } : null;
-  } catch {
-    return null;
-  }
-}
-function save(key: string, state: WizardState) {
-  try {
-    sessionStorage.setItem(key, JSON.stringify(state));
-  } catch {
-    // Privater Modus oder voller Speicher: Das Studio läuft ohne Wiederherstellung weiter
-  }
-}

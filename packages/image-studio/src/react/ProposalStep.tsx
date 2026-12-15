@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { ratioOf, type Review } from "../contract/index.js";
+import { isRunning, ratioOf, type Review } from "../contract/index.js";
 import type { Strings } from "./strings.js";
 import { Button, Heading, Photo } from "./ui.js";
-import { isRunning } from "./useWizard.js";
 import { Actions, type StepProps } from "./Wizard.js";
 
 export const describeReview = (review: Review, text: Strings) =>
@@ -111,7 +110,7 @@ export function ProposalStep({ wizard, text, cost, finish, finishing }: StepProp
               <input
                 id="wish"
                 value={wish}
-                maxLength={config!.limits.maxTextLength}
+                maxLength={config.limits.maxTextLength}
                 placeholder={text.refineExample}
                 onChange={(event) => setWish(event.target.value)}
               />
@@ -157,7 +156,7 @@ export function ProposalStep({ wizard, text, cost, finish, finishing }: StepProp
       </main>
       <Actions
         error={wizard.error ? text.errors[wizard.error] : undefined}
-        hint={config!.demo ? text.demo : !result && !running ? cost(1) : undefined}
+        hint={config.demo ? text.demo : !result && !running ? cost(1) : undefined}
         start={
           <Button tone="quiet" onClick={() => patch({ step: 1 })}>
             {text.back}

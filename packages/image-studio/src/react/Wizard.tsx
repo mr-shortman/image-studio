@@ -1,15 +1,12 @@
 import { useState, type ReactNode } from "react";
 import type { ImageStudioProps } from "./ImageStudio.js";
-import type { StudioResult } from "../contract/index.js";
-import type { StudioErrorCode } from "./api.js";
+import type { Step, StudioResult } from "../contract/index.js";
 import { PhotoStep } from "./PhotoStep.js";
 import { ProposalStep } from "./ProposalStep.js";
 import type { Strings } from "./strings.js";
 import { Button, Heading, Icon } from "./ui.js";
-import { useWizard, type Step, type Wizard as WizardApi } from "./useWizard.js";
+import { useWizard, type Wizard as WizardApi } from "./useWizard.js";
 import { VariantsStep } from "./VariantsStep.js";
-
-type Props = Omit<ImageStudioProps, "className" | "style"> & { text: Strings };
 
 export type StepProps = {
   wizard: WizardApi;
@@ -21,30 +18,15 @@ export type StepProps = {
   finishing: boolean;
 };
 
-export function Wizard({ text, locale = "de", onSelect, ...props }: Props) {
-  const wizard = useWizard({
-    endpoint: props.endpoint,
-    locale,
-    productId: props.product?.id,
-    defaultLook: props.defaultLook,
-    ideas: text.variantIdeas,
-    onError: props.onError,
-  });
-  const { config, loadError, state, patch } = wizard;
+/** Ein Durchlauf vom Foto bis zu den übernommenen Bildern. */
+export function Wizard({ text, locale, onSelect, ...options }: Omit<Parameters<typeof useWizard>[0], "ideas"> & {
+  text: Strings;
+  onSelect: ImageStudioProps["onSelect"];
+}) {
+  const wizard = useWizard({ ...options, locale, ideas: text.variantIdeas });
+  const { config, state, patch } = wizard;
   const [finishing, setFinishing] = useState(false);
   const [finished, setFinished] = useState(0);
-
-  if (loadError) {
-    return (
-      <div className="studio center" role="alert">
-        <p>
-          {text.loadError} {text.errors[loadError]}
-        </p>
-        <Button onClick={wizard.reload}>{text.retry}</Button>
-      </div>
-    );
-  }
-  if (!config) return <div className="studio" aria-busy="true" />;
 
   if (finished > 0) {
     return (
@@ -57,13 +39,7 @@ export function Wizard({ text, locale = "de", onSelect, ...props }: Props) {
           <Button tone="quiet" onClick={() => setFinished(0)}>
             {text.backToImages}
           </Button>
-          <Button
-            tone="primary"
-            onClick={() => {
-              wizard.reset();
-              setFinished(0);
-            }}
-          >
+          <Button tone="primary" onClick={wizard.startOver}>
             {text.startOver}
           </Button>
         </div>
@@ -88,6 +64,7 @@ export function Wizard({ text, locale = "de", onSelect, ...props }: Props) {
       setFinishing(true);
       try {
         await onSelect(results.map((result) => ({ ...result, url: wizard.api.absolute(result.url) })));
+        wizard.markTakenOver();
         setFinished(results.length);
       } catch {
         // Der Host meldet seinen Fehler selbst. Die Auswahl bleibt stehen.

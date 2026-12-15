@@ -57,7 +57,7 @@ Grenze: Der originale Bildteil muss mindestens 30 % der Zielfläche füllen. Das
 
 ### Vertrag
 
-`CONTRACT_VERSION` steigt auf 3.
+`CONTRACT_VERSION` steigt auf 4.
 
 ```ts
 export const CROP_RATIOS = [...ASPECT_RATIOS, "4:3", "3:2", "9:16"] as const;
