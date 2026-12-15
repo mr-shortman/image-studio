@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import type { Review } from "../contract/index.js";
+import type { CropRatio, Review } from "../contract/index.js";
 import { StudioError } from "./errors.js";
 import type { ImageModel } from "./model.js";
 import { buildReviewPrompt } from "./prompts.js";
@@ -65,7 +65,7 @@ export function gemini(options: GeminiOptions): ImageModel {
     name: imageModel,
     costPerImageUsd: COST[imageSize],
 
-    async generate({ images, prompt, aspectRatio }) {
+    async generate({ images, prompt, aspectRatio }: { images: Buffer[]; prompt: string; aspectRatio: CropRatio }) {
       const result = await post<Interaction>("interactions", {
         model: imageModel,
         // Ohne diese Angabe speichert Google Fotos und Ergebnis 55 Tage
@@ -90,7 +90,7 @@ export function gemini(options: GeminiOptions): ImageModel {
       return Buffer.from(image.data, "base64");
     },
 
-    async review({ photo, result, wishes, locale }) {
+    async review({ photo, result, wishes, locale, extension }) {
       const part = async (image: Buffer) => ({
         inline_data: {
           mime_type: "image/webp",
@@ -103,7 +103,7 @@ export function gemini(options: GeminiOptions): ImageModel {
             parts: [
               await part(photo),
               await part(result),
-              { text: buildReviewPrompt(wishes, locale === "de" ? "German" : "English") },
+              { text: buildReviewPrompt(wishes, locale === "de" ? "German" : "English", extension) },
             ],
           },
         ],

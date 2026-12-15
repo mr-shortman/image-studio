@@ -7,6 +7,7 @@ const PATHS = {
   close: "M6 6l12 12M18 6 6 18",
   expand: "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5",
   retry: "M19 12a7 7 0 1 1-2.2-5.1M19 4v4h-4",
+  crop: "M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2",
 } as const;
 
 export function Icon({ name }: { name: keyof typeof PATHS }) {

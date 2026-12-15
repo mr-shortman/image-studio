@@ -1,6 +1,6 @@
 # Magic Crop: Spezifikation
 
-Stand: 15.12.2026 · Status: Entwurf, nicht umgesetzt · Ergänzt [SPEC.md](../SPEC.md)
+Stand: 15.12.2026 · Status: umgesetzt, Vorabtest für das Ergänzen bestanden (Abschnitt 6) · Ergänzt [SPEC.md](../SPEC.md)
 
 ## 1. Ziel
 
@@ -26,7 +26,7 @@ Einstieg: Button „Zuschneiden“ auf jeder fertigen Kachel (auch beim freigege
 | Fehlende Fläche | Schraffiert mit „Wird ergänzt“ |
 | Hauptaktion | „Zuschneiden“ oder, sobald Fläche fehlt, „Zuschneiden und Rand ergänzen“, auf Wunsch des Hosts mit Kosten |
 
-- Ragt der Rahmen weniger als 1 % über das Bild hinaus, rastet er am Rand ein. Ein Haarspalt löst keinen bezahlten Auftrag aus.
+- Ragt der Rahmen weniger als 1 % über das Bild hinaus, rastet er am Rand ein: Er wird verschoben und nur verkleinert, wenn er größer als das Bild ist. Ein Haarspalt löst keinen bezahlten Auftrag aus.
 - Die Ausgabegröße steht im Dialog. Unter 800 px an der langen Kante kommt ein Hinweis, bei 512 px endet der Zoom.
 - Nach dem Bestätigen schließt der Dialog. Das Ergebnis erscheint als **eigene Kachel** neben dem Ausgangsbild, beschriftet mit dem Format.
 - Ist das Ergebnis fertig, wird es ausgewählt und das Ausgangsbild abgewählt. Beides lässt sich ändern.
@@ -48,8 +48,8 @@ Einstieg: Button „Zuschneiden“ auf jeder fertigen Kachel (auch beim freigege
 1. Der Server legt eine Fläche im Zielformat an und setzt den vorhandenen Bildteil an die richtige Stelle. Der Rest ist neutral grau. Lange Kante höchstens 2048 px.
 2. Das Modell bekommt das Produktfoto (falls vorhanden) und diese Fläche, mit dem Auftrag, nur das Graue fortzusetzen: gleiche Wand, gleiche Fläche, gleiches Licht, keine neuen Gegenstände.
 3. Die Antwort wird auf die Zielgröße gebracht. Darüber kommt **der originale Bildteil** mit weichem Übergang von etwa 24 px nach innen. Außerhalb des Übergangs ist er unverändert.
-4. Passt die Antwort am Übergang nicht zum Original (mittlere Farbabweichung im Randstreifen), gilt der Versuch als misslungen.
-5. Danach läuft die vorhandene Kontrolle gegen das Foto. Bei Befund oder schlechtem Übergang gibt es insgesamt **eine** Korrektur.
+4. Passt die Antwort am Übergang nicht zum Original (mittlere Farbabweichung im Randstreifen über 12 von 255), gilt der Versuch als misslungen.
+5. Danach läuft die vorhandene Kontrolle gegen das Foto. Sie bewertet nur neue Gegenstände in den ergänzten Rändern. Bei neuem Befund oder schlechtem Übergang gibt es insgesamt **eine** Korrektur. Befunde des Ausgangsbildes werden als Hinweis übernommen und lösen keine aus, denn der Originalteil ändert sich nicht.
 
 Grenze: Der originale Bildteil muss mindestens 30 % der Zielfläche füllen. Das deckt „Ganzes Bild“ zwischen allen Formaten ab, auch 16:9 zu 9:16 (32 %).
 
@@ -104,7 +104,7 @@ Keine neue Abhängigkeit. Gesten laufen über Pointer Events.
 | Zuschneiden | 0 |
 | Rand ergänzen | ca. 0,05, mit Korrektur ca. 0,11 |
 
-Bei 1K ist der ergänzte Rand etwas weicher als das Original, weil er hochgerechnet wird. Ob das auffällt, klärt der Vorabtest. Alternative ist 2K für ca. 0,07 $.
+Bei 1K wird der ergänzte Rand hochgerechnet (etwa um das 1,35-Fache). Im Vorabtest fiel das nicht auf, es bleibt deshalb bei 1K. Alternative ist 2K für ca. 0,07 $.
 
 ## 5. Abnahme
 
@@ -130,8 +130,14 @@ Rahmenberechnung und Server-Weg werden mit `vitest` und `demoModel` getestet.
 
 Scheitert der Vorabtest, erscheinen nur die Schritte 2 und 3. „Ganzes Bild“ entfällt dann.
 
+**Ergebnis vom 15.12.2026: bestanden, 12 von 12 Fällen** ohne sichtbare Kante und ohne neue Gegenstände, alle im ersten Versuch.
+
+- Drei Produktfotos, je eines pro Stimmung, Ausgangsbild immer 1:1. Je „Ganzes Bild“ in 16:9, 9:16 und einem weiteren Format (3:2, 4:5, 4:3) sowie ein versetzter Rahmen in 3:4. Ein Fall ohne Produktfoto.
+- Farbabweichung am Übergang: 0,7 bis 4,6. Ein Rand aus der falschen Stimmung kam auf 17,9 und mehr. Der Grenzwert liegt deshalb bei 12 statt 24, die Breite des Übergangs bleibt bei 24 px.
+- Auffällig: Im dunklen 16:9-Bild wiederholt sich links die Struktur der Wand leicht.
+- Nicht geprüft: 16:9 zu 9:16 (nur 32 % Original) und ein Produkt, das schon im Ausgangsbild angeschnitten ist.
+
 ## 7. Offen
 
-- Unterstützt `gemini-nano-banana-3` alle sieben Formate? Im Vorabtest prüfen, sonst nächstliegendes Format erzeugen und zuschneiden.
 - Braucht der Host eigene Formate, etwa feste Pixelmaße für Banner? Vorschlag: erst auf Nachfrage.
-- Nach der Umsetzung SPEC.md anpassen: Ablauf, API-Tabelle und Entscheidungen.
+- Ergänzen mit dem echten Modell bei 16:9 zu 9:16 und bei angeschnittenem Produkt prüfen.

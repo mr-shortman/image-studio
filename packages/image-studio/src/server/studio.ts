@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   ASPECT_RATIOS,
   CONTRACT_VERSION,
+  CROP_RATIOS,
   LOCALES,
   PREVIEW_WIDTHS,
   TASKS,
@@ -17,10 +18,11 @@ import {
   type UploadTicket,
   type Variant,
 } from "../contract/index.js";
+import { buildCanvas, composeExtended, cropBytes, planCrop, TRANSITION_TOLERANCE } from "./crop.js";
 import { StudioError } from "./errors.js";
 import { checkImage, forModel, preview } from "./images.js";
 import type { ImageModel } from "./model.js";
-import { buildPrompt } from "./prompts.js";
+import { buildExtendPrompt, buildPrompt, type ReviewExtension } from "./prompts.js";
 import type { StudioStorage } from "./storage.js";
 
 export type StudioUser = { tenantId: string };
@@ -52,21 +54,38 @@ const uploadSchema = z.object({
   contentType: z.enum(["image/jpeg", "image/png", "image/webp"]),
   size: z.number().int().positive(),
 });
+const cropFrameSchema = z.object({
+  x: z.number().finite(),
+  y: z.number().finite(),
+  width: z.number().finite().positive(),
+  height: z.number().finite().positive(),
+});
 const imagesSchema = z
   .object({
     idempotencyKey: id,
     task: z.enum(TASKS),
     lookId: z.string(),
-    aspectRatio: z.enum(ASPECT_RATIOS),
+    aspectRatio: z.enum(CROP_RATIOS),
     locale: z.enum(LOCALES),
     photoAssetId: id.optional(),
     baseAssetId: id.optional(),
     texts: z.array(z.string().trim().max(MAX_TEXT)).min(1),
+    crop: cropFrameSchema.optional(),
   })
   .refine((body) => body.task === "variants" || body.texts.length === 1, "Nur Varianten erzeugen mehrere Bilder")
   .refine((body) => body.task === "proposal" || body.baseAssetId, "Ausgangsbild fehlt")
   .refine((body) => body.task !== "refine" || body.texts[0], "Änderungswunsch fehlt")
-  .refine((body) => body.task !== "proposal" || body.photoAssetId || body.texts[0], "Foto oder Beschreibung fehlt");
+  .refine((body) => body.task !== "proposal" || body.photoAssetId || body.texts[0], "Foto oder Beschreibung fehlt")
+  .refine((body) => body.task !== "crop" || body.crop, "Zuschnitt braucht einen Rahmen")
+  .refine((body) => body.task === "crop" || !body.crop, "Rahmen gibt es nur beim Zuschnitt")
+  .refine((body) => body.task !== "crop" || (body.texts.length === 1 && !body.texts[0]), "Zuschnitt erwartet einen leeren Wunsch")
+  .refine(
+    (body) => body.task === "crop" || (ASPECT_RATIOS as readonly string[]).includes(body.aspectRatio),
+    "Zusatzformate gibt es nur beim Zuschnitt",
+  );
+
+/** Was der Server je Bild zusätzlich zu den Wünschen merkt: Herkunft und vorhandenen Befund. */
+type ResultMeta = { origin: StudioResult["origin"]; review?: Review };
 
 type StoredJob = { updatedAt: number; job: ImagesJob };
 
@@ -105,6 +124,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   const assetKey = (tenant: string, assetId: string) => `${tenant}/assets/${assetId}`;
   /** Wünsche, die zu einem Bild geführt haben. Die Kontrolle darf sie nicht als Fehler melden. */
   const wishesKey = (tenant: string, assetId: string) => `${tenant}/wishes/${assetId}`;
+  /** Herkunft und Befund eines Bildes. Der Zuschnitt beides übernehmend. */
+  const metaKey = (tenant: string, assetId: string) => `${tenant}/meta/${assetId}`;
 
   async function loadAsset(tenant: string, assetId: string) {
     const asset = await storage.get(assetKey(tenant, assetId));
@@ -183,6 +204,12 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     const look = looks.get(body.lookId);
     if (!look || body.texts.length > maxVariants) throw new StudioError("invalid-request");
 
+    // Den Rahmen prüfen, bevor ein Auftrag entsteht: ungültige Zuschnitte werden abgelehnt, nicht bezahlt
+    if (body.task === "crop") {
+      const asset = await loadAsset(tenant, body.baseAssetId!);
+      await planCrop(asset.bytes, body.crop!, body.aspectRatio);
+    }
+
     // Der Schlüssel ist die Job-ID. Ein zweiter Klick bekommt denselben Job.
     const job: ImagesJob = {
       id: body.idempotencyKey,
@@ -208,7 +235,12 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     const load = async (assetId: string) => forModel((await loadAsset(tenant, assetId)).bytes);
     const sources = Promise.all([
       body.photoAssetId ? load(body.photoAssetId) : undefined,
-      body.task === "proposal" ? forModel(look.setImage) : load(body.baseAssetId!),
+      // Der Zuschnitt arbeitet auf dem Original in voller Auflösung, nicht auf der Modellfassung
+      body.task === "crop"
+        ? loadAsset(tenant, body.baseAssetId!).then((asset) => asset.bytes)
+        : body.task === "proposal"
+          ? forModel(look.setImage)
+          : load(body.baseAssetId!),
       body.baseAssetId ? readJson<string[]>(wishesKey(tenant, body.baseAssetId)) : null,
     ]);
 
@@ -238,6 +270,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     variant: Variant,
     update: (change: Partial<Variant>) => Promise<unknown>,
   ): Promise<StudioResult> {
+    if (body.task === "crop") return createCrop(tenant, body, look, sources, update);
     const { photo, base, wishes } = sources;
     const attempt = async (rejected?: Review) => {
       await reserveBudget(tenant, model.costPerImageUsd);
@@ -261,11 +294,101 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       if (second && problems(second.review) < problems(best.review)) best = second;
     }
 
-    const { width, height } = await sharp(best.image).metadata();
+    return storeResult(tenant, body, look, wishes, {
+      image: best.image,
+      origin: model.demo ? "placeholder" : photo ? "ai-product" : "ai-full",
+      review: best.review,
+    });
+  }
+
+  /**
+   * Zuschnitt. Weg A (Rahmen im Bild) schneidet ohne Modell aus dem Original aus. Weg B (Rahmen ragt
+   * hinaus) legt eine graue Fläche an, das Modell schreibt nur den grauen Rand fort, und darüber kommt
+   * der originale Bildteil mit weichem Übergang. Bei Befund oder schlechtem Übergang gibt es eine Korrektur.
+   */
+  async function createCrop(
+    tenant: string,
+    body: ImagesRequest,
+    look: Look,
+    sources: { photo?: Buffer; base: Buffer; wishes: string[] },
+    update: (change: Partial<Variant>) => Promise<unknown>,
+  ): Promise<StudioResult> {
+    const { photo, base, wishes } = sources;
+    const plan = await planCrop(base, body.crop!, body.aspectRatio);
+    const meta = await readJson<ResultMeta>(metaKey(tenant, body.baseAssetId!));
+
+    if (!plan.extended) {
+      // Weg A: reines Zuschneiden kostet nichts und ruft kein Modell auf
+      await update({ step: "cropping" });
+      return storeResult(tenant, body, look, wishes, {
+        image: await cropBytes(base, plan),
+        origin: meta?.origin ?? (photo ? "ai-product" : "ai-full"),
+        review: meta?.review,
+      });
+    }
+
+    // Was schon am Ausgangsbild bemängelt wurde, sitzt im unveränderten Originalteil. Eine Korrektur hilft dort nicht
+    const known = meta?.review ?? { added: [], missing: [] };
+    const canvas = await buildCanvas(base, plan);
+    // Das Modell bekommt die Fläche als WebP, wie auch alle anderen Eingabebilder. Verlustfrei:
+    // schon quality 92 verschiebt sattige Flächen stark, und der Übergang wird gegen das Original gemessen
+    const canvasForModel = await sharp(canvas).webp({ lossless: true }).toBuffer();
+    const attempt = async (rejected?: Review, seam?: boolean) => {
+      await reserveBudget(tenant, model.costPerImageUsd);
+      const image = await model.generate({
+        images: photo ? [photo, canvasForModel] : [canvasForModel],
+        prompt: buildExtendPrompt({ hasPhoto: photo !== undefined, seams: plan.seams, rejected, seam }),
+        aspectRatio: body.aspectRatio,
+        extend: { part: plan.part, seams: plan.seams },
+      });
+      const composed = await composeExtended(image, base, plan);
+      await update({ step: "checking" });
+      const review = await reviewImage(photo, composed.image, wishes, body, {
+        seams: plan.seams,
+        known: [...known.added, ...known.missing],
+      });
+      return { ...composed, review: review && newInMargin(review, known) };
+    };
+
+    const failed = (candidate: { deviation: number }) => !(candidate.deviation <= TRANSITION_TOLERANCE);
+    const score = (candidate: { deviation: number; review?: Review }) =>
+      (failed(candidate) ? 10_000 : 0) + candidate.deviation + problems(candidate.review) * 100;
+
+    let best = await attempt();
+    if (failed(best) || problems(best.review) > 0) {
+      await update({ step: "correcting" });
+      // Scheitert der zweite Versuch, ist das erste Bild mit Hinweis besser als gar keins
+      const second = await attempt(best.review, failed(best)).catch((error: unknown) => {
+        codeOf(error);
+        return null;
+      });
+      if (second && score(second) < score(best)) best = second;
+    }
+    // Passt der ergänzte Rand auch nach der Korrektur nicht zum Original, ist das Ergebnis unbrauchbar
+    if (failed(best)) throw new StudioError("internal", "Ergänzter Rand passt nicht zum Original");
+
+    return storeResult(tenant, body, look, wishes, {
+      image: best.image,
+      origin: model.demo ? "placeholder" : photo ? "ai-product" : "ai-full",
+      review: { added: [...known.added, ...(best.review?.added ?? [])], missing: known.missing },
+      extended: true,
+    });
+  }
+
+  /** Legt das Ergebnis als Asset an und merkt sich Wünsche, Herkunft und Befund für den späteren Zuschnitt. */
+  async function storeResult(
+    tenant: string,
+    body: ImagesRequest,
+    look: Look,
+    wishes: string[],
+    options: { image: Buffer; origin: StudioResult["origin"]; review?: Review; extended?: boolean },
+  ): Promise<StudioResult> {
+    const { width, height } = await sharp(options.image).metadata();
     const assetId = randomUUID();
     await Promise.all([
-      storage.put(assetKey(tenant, assetId), best.image, "image/png"),
+      storage.put(assetKey(tenant, assetId), options.image, "image/png"),
       writeJson(wishesKey(tenant, assetId), wishes),
+      writeJson(metaKey(tenant, assetId), { origin: options.origin, review: options.review } satisfies ResultMeta),
     ]);
     return {
       assetId,
@@ -273,8 +396,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       width,
       height,
       mimeType: "image/png",
-      origin: model.demo ? "placeholder" : photo ? "ai-product" : "ai-full",
-      ...(best.review && problems(best.review) > 0 ? { review: best.review } : {}),
+      origin: options.origin,
+      ...(options.review && problems(options.review) > 0 ? { review: options.review } : {}),
       recipe: {
         task: body.task,
         look: { id: look.id, version: look.version },
@@ -283,15 +406,22 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
         texts: wishes,
         ...(body.photoAssetId ? { photoAssetId: body.photoAssetId } : {}),
         ...(body.baseAssetId ? { baseAssetId: body.baseAssetId } : {}),
+        ...(body.crop ? { crop: { ...body.crop, extended: options.extended ?? false } } : {}),
       },
     };
   }
 
   /** Fällt die Kontrolle aus, geht das Bild trotzdem an den Nutzer. Er prüft ohnehin selbst. */
-  async function reviewImage(photo: Buffer | undefined, result: Buffer, wishes: string[], body: ImagesRequest) {
+  async function reviewImage(
+    photo: Buffer | undefined,
+    result: Buffer,
+    wishes: string[],
+    body: ImagesRequest,
+    extension?: ReviewExtension,
+  ) {
     if (!photo || !model.review) return undefined;
     try {
-      return await model.review({ photo, result, wishes, locale: body.locale });
+      return await model.review({ photo, result, wishes, locale: body.locale, extension });
     } catch (error) {
       report(error);
       return undefined;
@@ -356,6 +486,16 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 }
 
 const problems = (review: Review | undefined) => (review ? review.added.length + review.missing.length : 0);
+
+/**
+ * Befunde, die erst durch das Ergänzen entstanden sind. Fehlende Teile zählen nicht: Der Originalteil
+ * ist unverändert, und was außerhalb des Rahmens liegt, hat der Nutzer bewusst abgeschnitten.
+ */
+function newInMargin(review: Review, known: Review): Review {
+  const normal = (item: string) => item.trim().toLowerCase();
+  const old = new Set(known.added.map(normal));
+  return { added: review.added.filter((item) => !old.has(normal(item))), missing: [] };
+}
 
 const imageResponse = (bytes: Uint8Array, contentType: string, cacheControl: string) =>
   new Response(new Uint8Array(bytes), {

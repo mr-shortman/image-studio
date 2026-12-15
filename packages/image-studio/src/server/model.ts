@@ -1,13 +1,30 @@
 import sharp from "sharp";
-import { ratioOf, type AspectRatio, type Locale, type Review } from "../contract/index.js";
+import { ratioOf, type CropRatio, type Locale, type Review } from "../contract/index.js";
+import type { CropSeams } from "./crop.js";
+import type { ReviewExtension } from "./prompts.js";
+
+/** Wo der vorhandene Bildteil auf der Ergänigungsfläche sitzt und welche Ränder fortzuschreiben sind. */
+export type ExtendHint = {
+  part: { x: number; y: number; width: number; height: number };
+  seams: CropSeams;
+};
 
 export type GenerateInput = {
   /** Reihenfolge wie im Prompt benannt: Produktfoto, dann Kulisse oder Ausgangsbild. */
   images: Buffer[];
   prompt: string;
-  aspectRatio: AspectRatio;
+  aspectRatio: CropRatio;
+  /** Nur bei "crop" mit ergänztem Rand: das letzte Bild ist die graue Fläche, die fortgeschrieben werden soll. */
+  extend?: ExtendHint;
 };
-export type ReviewInput = { photo: Buffer; result: Buffer; wishes: string[]; locale: Locale };
+export type ReviewInput = {
+  photo: Buffer;
+  result: Buffer;
+  wishes: string[];
+  locale: Locale;
+  /** Nur bei "crop" mit ergänztem Rand: Zu prüfen sind dann allein die neuen Ränder. */
+  extension?: ReviewExtension;
+};
 
 export type ImageModel = {
   name: string;
@@ -27,9 +44,10 @@ export function demoModel(options: { delayMs?: number } = {}): ImageModel {
     name: "demo",
     demo: true,
     costPerImageUsd: 0,
-    async generate({ images, aspectRatio }) {
-      const number = ++count;
+    async generate({ images, aspectRatio, extend }) {
       await new Promise((done) => setTimeout(done, options.delayMs ?? 1500));
+      if (extend) return extendPlaceholder(images[images.length - 1]!, extend);
+      const number = ++count;
       const ratio = ratioOf(aspectRatio);
       const width = Math.round(ratio >= 1 ? 1024 : 1024 * ratio);
       const height = Math.round(ratio >= 1 ? 1024 / ratio : 1024);
@@ -42,4 +60,67 @@ export function demoModel(options: { delayMs?: number } = {}): ImageModel {
         .toBuffer();
     },
   };
+}
+
+/**
+ * Platzhalter für Weg B: schreibt die grauen Ränder aus dem Bildrand fort, indem jeweils der
+ * letzte Pixelstreifen an der Naht in die Fläche gezogen wird. Ein echter Modellaufruf wäre hier zu teuer;
+ * die Fläche reicht für die Oberfläche und die Tests.
+ */
+async function extendPlaceholder(canvas: Uint8Array, { part, seams }: ExtendHint): Promise<Buffer> {
+  const { width, height } = await sharp(canvas).metadata();
+  const { x, y, width: pw, height: ph } = part;
+  const right = width - (x + pw);
+  const bottom = height - (y + ph);
+  const strip = async (left: number, top: number, w: number, h: number) =>
+    sharp(canvas).extract({ left, top, width: w, height: h }).png().toBuffer();
+  const ops: { input: Buffer; left: number; top: number }[] = [];
+
+  // Ecken zuerst, damit die Streifen darüber liegen
+  if (seams.left && seams.top && x > 0 && y > 0)
+    ops.push({ input: await strip(x, y, 1, 1).then((b) => sharp(b).resize(x, y).toBuffer()), left: 0, top: 0 });
+  if (seams.right && seams.top && right > 0 && y > 0)
+    ops.push({
+      input: await strip(x + pw - 1, y, 1, 1).then((b) => sharp(b).resize(right, y).toBuffer()),
+      left: x + pw,
+      top: 0,
+    });
+  if (seams.left && seams.bottom && x > 0 && bottom > 0)
+    ops.push({
+      input: await strip(x, y + ph - 1, 1, 1).then((b) => sharp(b).resize(x, bottom).toBuffer()),
+      left: 0,
+      top: y + ph,
+    });
+  if (seams.right && seams.bottom && right > 0 && bottom > 0)
+    ops.push({
+      input: await strip(x + pw - 1, y + ph - 1, 1, 1).then((b) => sharp(b).resize(right, bottom).toBuffer()),
+      left: x + pw,
+      top: y + ph,
+    });
+  if (seams.left && x > 0)
+    ops.push({
+      input: await sharp(await strip(x, y, 1, ph)).resize(x, ph, { fit: "fill" }).toBuffer(),
+      left: 0,
+      top: y,
+    });
+  if (seams.right && right > 0)
+    ops.push({
+      input: await sharp(await strip(x + pw - 1, y, 1, ph)).resize(right, ph, { fit: "fill" }).toBuffer(),
+      left: x + pw,
+      top: y,
+    });
+  if (seams.top && y > 0)
+    ops.push({
+      input: await sharp(await strip(x, y, pw, 1)).resize(pw, y, { fit: "fill" }).toBuffer(),
+      left: x,
+      top: 0,
+    });
+  if (seams.bottom && bottom > 0)
+    ops.push({
+      input: await sharp(await strip(x, y + ph - 1, pw, 1)).resize(pw, bottom, { fit: "fill" }).toBuffer(),
+      left: x,
+      top: y + ph,
+    });
+
+  return ops.length === 0 ? Buffer.from(canvas) : sharp(canvas).composite(ops).png().toBuffer();
 }

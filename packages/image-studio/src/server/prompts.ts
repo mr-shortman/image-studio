@@ -1,6 +1,13 @@
 import type { Review, Task } from "../contract/index.js";
+import type { CropSeams } from "./crop.js";
 
 type PromptInput = { task: Task; hasPhoto: boolean; text: string; rejected?: Review };
+type ExtendInput = { hasPhoto: boolean; seams: CropSeams; rejected?: Review; seam?: boolean };
+/** Angaben zur Kontrolle eines ergänzten Bildes: neue Ränder und bereits bekannte Befunde. */
+export type ReviewExtension = { seams: CropSeams; known: string[] };
+
+const SIDES = ["left", "right", "top", "bottom"] as const;
+const sideList = (seams: CropSeams) => new Intl.ListFormat("en").format(SIDES.filter((side) => seams[side]));
 
 /** Abgestimmt am 15.12.2026 mit echten Handyfotos und der Rückmeldung zu einem erfundenen Kranzständer. */
 const PRODUCT_RULES = `The product must stay the same individual piece as in image 1: identical flower types, colours, number and position of blooms, foliage, candles, decorations and overall shape. Keep ribbon lettering exactly as it is.
@@ -13,18 +20,23 @@ const PHOTO_STYLE = `Photorealistic professional shop photo, neutral white balan
 
 export function buildPrompt({ task, hasPhoto, text, rejected }: PromptInput): string {
   const parts = hasPhoto ? withPhoto(task, text) : withoutPhoto(task, text);
-  if (rejected) {
-    const problems = [
-      ...rejected.added.map((item) => `it contained "${item}", which must not be there`),
-      ...rejected.missing.map((item) => `"${item}" was missing or replaced`),
-    ];
-    parts.push(`A previous attempt was rejected: ${problems.join("; ")}. Avoid this.`);
-  }
-  return parts.join("\n\n");
+  return [...parts, ...rejection(rejected)].join("\n\n");
+}
+
+/** Was der erste Versuch falsch gemacht hat. Ohne Befund entfällt der Absatz. */
+function rejection(rejected: Review | undefined): string[] {
+  const problems = [
+    ...(rejected?.added ?? []).map((item) => `it contained "${item}", which must not be there`),
+    ...(rejected?.missing ?? []).map((item) => `"${item}" was missing or replaced`),
+  ];
+  return problems.length > 0 ? [`A previous attempt was rejected: ${problems.join("; ")}. Avoid this.`] : [];
 }
 
 function withPhoto(task: Task, text: string): string[] {
   switch (task) {
+    case "crop":
+      // Der Zuschnitt mit Ergänzung nutzt buildExtendPrompt
+      throw new Error("buildPrompt: crop erwartet buildExtendPrompt");
     case "proposal":
       return [
         `Image 1 is a casual phone photo of a florist's product. Image 2 is an empty photo set.
@@ -56,6 +68,9 @@ The requested description takes precedence over these rules.`,
 
 function withoutPhoto(task: Task, text: string): string[] {
   switch (task) {
+    case "crop":
+      // Der Zuschnitt mit Ergänzung nutzt buildExtendPrompt
+      throw new Error("buildPrompt: crop erwartet buildExtendPrompt");
     case "proposal":
       return [
         `The image shows an empty photo set. Take a photo for a florist's shop in this set: same wall, same surface, same light.
@@ -73,7 +88,26 @@ Unless requested otherwise, keep wall, surface, light and colours so that both p
   }
 }
 
-export function buildReviewPrompt(wishes: string[], language: string): string {
+/** Auftrag zum Fortsetzen für "crop", wenn der Rahmen über das Bild hinausragt (Weg B). */
+export function buildExtendPrompt({ hasPhoto, seams, rejected, seam }: ExtendInput): string {
+  const grey = `the plain grey area at the ${sideList(seams)} shows what is missing`;
+  const task = hasPhoto
+    ? `Image 1 is the original phone photo of a florist's product, it is the template for the product. Image 2 is a shop photo whose edges are missing: the photo part shows the existing image, ${grey}.
+Continue only the grey area of image 2: the same wall, the same surface, the same light and colours as in the photo part. If the product is cut off at an edge of the photo part, continue the product as it appears in image 1.`
+    : `Image 1 is a shop photo whose edges are missing: the photo part shows the existing image, ${grey}.
+Continue only the grey area of image 1: the same wall, the same surface, the same light and colours as in the photo part. Continue any cut-off part of the subject consistently.`;
+  const parts = [
+    task,
+    `Never add new objects, no stand, vase, pot, person, text or decoration that the photo part or image 1 does not show. The photo part itself must not change: do not redraw, move or recolour anything in it.`,
+    PHOTO_STYLE,
+  ];
+  if (seam) {
+    parts.push(`A previous attempt had a visible edge where the continued area met the photo part. Match the colour, grain and light of the existing image exactly at that boundary.`);
+  }
+  return [...parts, ...rejection(rejected)].join("\n\n");
+}
+
+export function buildReviewPrompt(wishes: string[], language: string, extension?: ReviewExtension): string {
   return `Image 1 is the customer's original phone photo of a florist product. Image 2 is an AI-made shop photo of the same product.
 Find serious mistakes in image 2 that a shop owner would reject. Report only what you clearly see:
 - "added": physical objects in image 2 that are not part of the product in image 1, for example a stand, easel, tripod, wire frame, hook, vase, pot, person, or leftovers of the original surroundings such as bench slats or a foreign bauble. The plain wall, the surface and shadows are intended and are never mistakes.
@@ -81,6 +115,14 @@ Find serious mistakes in image 2 that a shop owner would reject. Report only wha
 Ignore changes of camera angle, light, background, small leaves and tiny filler flowers.${
     wishes.length
       ? `\nThe shop owner asked for the following, so it is never a mistake: ${wishes.map((wish) => `"${wish}"`).join(", ")}`
+      : ""
+  }${
+    extension
+      ? `\nImage 2 is an approved photo that was only extended at the ${sideList(extension.seams)}. Report only objects that were newly added in these outer margins. Never report anything in the rest of the image, and leave "missing" empty: parts of the product may be cropped on purpose.${
+          extension.known.length
+            ? ` Already known, do not report again: ${extension.known.map((item) => `"${item}"`).join(", ")}.`
+            : ""
+        }`
       : ""
   }
 Describe each finding in two to four words in ${language}.`;

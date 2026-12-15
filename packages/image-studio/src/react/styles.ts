@@ -169,7 +169,9 @@ button.frame[aria-pressed="true"] { outline: 3px solid var(--accent); outline-of
 .tick { position: absolute; top: 10px; left: 10px; display: grid; place-items: center; width: 26px; height: 26px; border: 2px solid #fff; border-radius: 50%; background: rgb(0 0 0 / .25); box-shadow: 0 0 0 1px rgb(0 0 0 / .12); }
 [aria-pressed="true"] > .tick { background: var(--accent); color: var(--on-accent); }
 .tick .icon { width: 15px; height: 15px; stroke-width: 3; }
+.corners { position: absolute; top: 6px; right: 6px; display: grid; gap: 6px; }
 .corner { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 6px rgb(0 0 0 / .16); }
+.corners .corner { position: static; }
 .corner .icon { width: 17px; height: 17px; }
 .planned .frame, .add .frame { border: 1.5px dashed var(--border); background: none; }
 .planned .frame:focus-within { border: 1.5px solid var(--accent); }
@@ -189,6 +191,30 @@ dialog::backdrop { background: rgb(0 0 0 / .62); }
 .lightbox { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px; padding: 16px 16px 8px; }
 .lightbox img { width: 100%; max-height: calc(100dvh - 180px); object-fit: contain; border-radius: var(--radius-small); }
 .lightbox figcaption { padding: 8px 0; color: var(--muted); font-size: 14px; text-align: center; }
+
+/* Zuschnitt: der Rahmen steht fest, das Bild läuft darunter. Schraffur = fehlende Fläche. */
+.crop { display: grid; gap: 14px; width: min(720px, calc(100vw - 24px)); padding: 16px 16px 8px; }
+dialog:has(> .crop) { width: min(760px, calc(100vw - 24px)); }
+.crop-stage {
+  position: relative; justify-self: center; width: min(100%, calc(clamp(240px, 52vh, 560px) * var(--ratio))); aspect-ratio: var(--ratio);
+  border-radius: var(--radius-small); overflow: hidden; cursor: grab; touch-action: none; user-select: none;
+  background: repeating-linear-gradient(45deg, var(--ground) 0 11px, color-mix(in oklab, var(--ground) 70%, var(--text) 8%) 11px 13px);
+  outline: 1px solid var(--border); outline-offset: -1px;
+}
+.crop-stage:active { cursor: grabbing; }
+.crop-stage > img { position: absolute; max-width: none; pointer-events: none; -webkit-user-drag: none; }
+.crop-added {
+  position: absolute; bottom: 10px; left: 50%; translate: -50% 0; width: max-content; max-width: calc(100% - 16px);
+  padding: 6px 12px; border-radius: 999px; background: var(--surface); font-size: 13px; font-weight: 550; box-shadow: 0 2px 10px rgb(0 0 0 / .18);
+}
+.crop-controls { display: grid; gap: 12px; }
+.crop-ratios { flex-wrap: wrap; border-radius: var(--radius); }
+.crop-ratios button { flex: 1 1 auto; min-width: 64px; }
+.crop-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.crop-zoom { display: flex; flex: 1 1 160px; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); }
+.crop-zoom input { flex: 1; min-width: 80px; accent-color: var(--accent); }
+.crop-size { margin-inline-start: auto; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.crop-note { color: var(--warning); font-size: 14px; }
 
 @container (min-width: 700px) {
   .setup { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 36px; padding-top: 8px; }
