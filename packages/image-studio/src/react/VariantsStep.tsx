@@ -1,201 +1,225 @@
-import { useEffect, useRef, useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { ratioOf, type StudioResult } from "../contract/index.js";
-import { describeReview } from "./ProposalStep.js";
-import { Button, Heading, Icon, Photo } from "./ui.js";
+import { useSlot, useStudio, useStudioComponents } from "./context.js";
 import { isPlanned, isRunning, type Shot } from "./useWizard.js";
-import { Actions, type StepProps } from "./Wizard.js";
 
-export function VariantsStep(props: StepProps) {
-  const { wizard, text, cost, finish, finishing } = props;
-  const { state, approved, config, maxVariants, submitting } = wizard;
+export function VariantsStep() {
+  const slot = useSlot();
+  const studio = useStudio();
+  const { Actions, Button, Heading, Icon, Lightbox, PendingTile, PlannedTile, ResultTile, Suggestions } =
+    useStudioComponents();
+  const { text, state, approved, chosen, config, cost } = studio;
   const [large, setLarge] = useState<StudioResult | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
 
   if (!approved) return null;
   const planned = state.shots.filter(isPlanned);
   const started = state.shots.some((shot) => !isPlanned(shot));
-  const chosen = wizard.results.filter((result) => state.selected.includes(result.assetId));
   const unusedIdeas = text.variantIdeas.filter((idea) => !state.shots.some((shot) => shot.text === idea));
-  const full = planned.length >= maxVariants;
+  const full = planned.length >= studio.maxVariants;
 
   return (
     <>
-      <main className="body">
-        <Heading
-          title={started ? text.pickTitle : text.planTitle}
-          lead={started ? text.pickLead : text.planLead}
-        />
-        <ul className="grid" style={{ "--ratio": ratioOf(state.aspectRatio) } as React.CSSProperties}>
-          <li>
-            <ResultTile {...props} result={approved} label={text.approved} onEnlarge={setLarge} />
+      <div {...slot("body")}>
+        <Heading title={started ? text.pickTitle : text.planTitle} lead={started ? text.pickLead : text.planLead} />
+        <ul {...slot("grid")} style={{ "--_ratio": ratioOf(state.aspectRatio) } as CSSProperties}>
+          <li {...slot("grid-item")}>
+            <ResultTile result={approved} label={text.approved} onEnlarge={() => setLarge(approved)} />
           </li>
-          {state.shots.map((shot) => (
-            <li key={shot.id}>
-              {shot.variant?.result ? (
-                <ResultTile {...props} result={shot.variant.result} label={shot.text || text.anyVariant} onEnlarge={setLarge} />
-              ) : isPlanned(shot) ? (
-                <PlannedTile {...props} shot={shot} focus={focusId === shot.id} />
-              ) : (
-                <PendingTile {...props} shot={shot} />
-              )}
-            </li>
-          ))}
-          <li>
-            <button type="button" className="tile add" disabled={full} onClick={() => setFocusId(wizard.addShot(""))}>
-              <span className="frame">
+          {state.shots.map((shot) => {
+            const result = shot.variant?.result;
+            return (
+              <li key={shot.id} {...slot("grid-item")}>
+                {result ? (
+                  <ResultTile result={result} label={shot.text || text.anyVariant} onEnlarge={() => setLarge(result)} />
+                ) : isPlanned(shot) ? (
+                  <PlannedTile shot={shot} autoFocus={focusId === shot.id} />
+                ) : (
+                  <PendingTile shot={shot} />
+                )}
+              </li>
+            );
+          })}
+          <li {...slot("grid-item")}>
+            <button
+              {...slot("tile", "tile-add")}
+              type="button"
+              disabled={full}
+              onClick={() => setFocusId(studio.addShot(""))}
+            >
+              <span {...slot("tile-frame")}>
                 <Icon name="plus" />
                 {text.addVariant}
               </span>
             </button>
           </li>
         </ul>
-        {unusedIdeas.length > 0 && !full && (
-          <div className="chips">
-            {unusedIdeas.map((idea) => (
-              <button key={idea} type="button" onClick={() => wizard.addShot(idea)}>
-                + {idea}
-              </button>
-            ))}
-          </div>
-        )}
-      </main>
+        {!full && <Suggestions adding items={unusedIdeas} onPick={studio.addShot} />}
+      </div>
       <Actions
-        error={wizard.error ? text.errors[wizard.error] : undefined}
+        error={studio.error ? text.errors[studio.error] : undefined}
         hint={cost(planned.length) ?? (config!.demo ? text.demo : undefined)}
         start={
-          <Button tone="quiet" onClick={() => wizard.patch({ step: 2 })}>
+          <Button tone="quiet" onClick={() => studio.goTo(2)}>
             {text.back}
           </Button>
         }
       >
         {planned.length > 0 && (
-          <Button tone="primary" busy={submitting} onClick={() => void wizard.createShots(planned)}>
+          <Button tone="primary" busy={studio.submitting} onClick={() => void studio.createShots(planned)}>
             {text.createVariants(planned.length)}
           </Button>
         )}
         {started && (
           <Button
             tone={planned.length > 0 ? "plain" : "primary"}
-            busy={finishing}
+            busy={studio.finishing}
             disabled={chosen.length === 0}
-            onClick={() => void finish(chosen)}
+            onClick={() => void studio.finish()}
           >
             {chosen.length === 0 ? text.pickFirst : text.takeOver(chosen.length)}
           </Button>
         )}
       </Actions>
-      {large && <Lightbox {...props} result={large} onClose={() => setLarge(null)} />}
+      {large && <Lightbox result={large} onClose={() => setLarge(null)} />}
     </>
   );
 }
 
-function ResultTile({ wizard, text, result, label, onEnlarge }: StepProps & {
-  result: StudioResult;
-  label: string;
-  onEnlarge: (result: StudioResult) => void;
-}) {
-  const selected = wizard.state.selected.includes(result.assetId);
+export type ResultTileProps = { result: StudioResult; label: string; onEnlarge: () => void };
+export function ResultTile({ result, label, onEnlarge }: ResultTileProps) {
+  const slot = useSlot();
+  const { text, state, toggle, previewUrl, describeReview } = useStudio();
+  const { Icon, Photo } = useStudioComponents();
+  const selected = state.selected.includes(result.assetId);
   return (
-    <div className="tile">
-      <button type="button" className="frame" aria-pressed={selected} aria-label={label} onClick={() => wizard.toggle(result.assetId)}>
-        <Photo src={wizard.api.previewUrl(result.assetId, 480)} alt="" />
-        <span className="tick">{selected && <Icon name="check" />}</span>
+    <div {...slot("tile", selected && "tile-selected")}>
+      <button
+        {...slot("tile-frame")}
+        type="button"
+        aria-pressed={selected}
+        aria-label={label}
+        onClick={() => toggle(result.assetId)}
+      >
+        <Photo {...slot("tile-image")} src={previewUrl(result.assetId, 480)} alt="" />
+        <span {...slot("tile-tick")}>{selected && <Icon name="check" />}</span>
       </button>
-      <button type="button" className="corner" aria-label={`${text.enlarge}: ${label}`} title={text.enlarge} onClick={() => onEnlarge(result)}>
+      <button
+        {...slot("tile-corner")}
+        type="button"
+        aria-label={`${text.enlarge}: ${label}`}
+        title={text.enlarge}
+        onClick={onEnlarge}
+      >
         <Icon name="expand" />
       </button>
-      <p>{label}</p>
+      <p {...slot("tile-label")}>{label}</p>
       {result.review && (
-        <p className="warning">
-          {text.reviewNotice} {describeReview(result.review, text)}
+        <p {...slot("tile-warning")}>
+          {text.reviewNotice} {describeReview(result.review)}
         </p>
       )}
     </div>
   );
 }
 
-function PlannedTile({ wizard, text, shot, focus }: StepProps & { shot: Shot; focus: boolean }) {
+export type PlannedTileProps = { shot: Shot; autoFocus: boolean };
+export function PlannedTile({ shot, autoFocus }: PlannedTileProps) {
+  const slot = useSlot();
+  const { text, config, editShot, removeShot } = useStudio();
+  const { Icon, TextField } = useStudioComponents();
   return (
-    <div className="tile planned">
-      <label className="frame">
-        <textarea
+    <div {...slot("tile", "tile-planned")}>
+      <label {...slot("tile-frame")}>
+        <TextField
           rows={1}
-          autoFocus={focus}
+          autoFocus={autoFocus}
           value={shot.text}
-          maxLength={wizard.config!.limits.maxTextLength}
+          maxLength={config!.limits.maxTextLength}
           placeholder={text.variantPlaceholder}
-          aria-label={text.variantPlaceholder}
-          onChange={(event) => wizard.editShot(shot.id, event.target.value)}
+          label={text.variantPlaceholder}
+          onChange={(value) => editShot(shot.id, value)}
         />
       </label>
-      <button type="button" className="corner" aria-label={`${text.removeVariant}: ${shot.text}`} title={text.removeVariant} onClick={() => wizard.removeShot(shot.id)}>
+      <button
+        {...slot("tile-corner")}
+        type="button"
+        aria-label={`${text.removeVariant}: ${shot.text}`}
+        title={text.removeVariant}
+        onClick={() => removeShot(shot.id)}
+      >
         <Icon name="close" />
       </button>
     </div>
   );
 }
 
-function PendingTile({ wizard, text, shot }: StepProps & { shot: Shot }) {
+export type PendingTileProps = { shot: Shot };
+/** Entsteht gerade oder ist fehlgeschlagen. */
+export function PendingTile({ shot }: PendingTileProps) {
+  const slot = useSlot();
+  const { text, approved, submitting, createShots, previewUrl } = useStudio();
+  const { Button, Icon, Status } = useStudioComponents();
   const running = isRunning(shot);
   return (
-    <div className="tile">
-      <span className="frame">
-        <img className={running ? "waiting" : "waiting still"} src={wizard.api.previewUrl(wizard.approved!.assetId, 480)} alt="" />
+    <div {...slot("tile", "tile-pending")}>
+      <span {...slot("tile-frame")}>
+        <img
+          {...slot("tile-image", "waiting", !running && "waiting-still")}
+          src={previewUrl(approved!.assetId, 480)}
+          alt=""
+        />
         {running ? (
-          <span className="pill" role="status">
-            <span className="spinner" />
-            {text.working[shot.variant?.step ?? "generating"]}
-          </span>
+          <Status>{text.working[shot.variant?.step ?? "generating"]}</Status>
         ) : (
-          <Button busy={wizard.submitting} onClick={() => void wizard.createShots([shot])}>
+          <Button busy={submitting} onClick={() => void createShots([shot])}>
             <Icon name="retry" />
             {text.retry}
           </Button>
         )}
       </span>
-      <p>{shot.text || text.anyVariant}</p>
-      {!running && <p className="error">{text.errors[shot.variant?.error ?? "internal"]}</p>}
+      <p {...slot("tile-label")}>{shot.text || text.anyVariant}</p>
+      {!running && <p {...slot("tile-error")}>{text.errors[shot.variant?.error ?? "internal"]}</p>}
     </div>
   );
 }
 
+export type LightboxProps = { result: StudioResult; onClose: () => void };
 /** Großes Bild neben dem Originalfoto, um Blüten und Schrift zu prüfen. */
-function Lightbox({ wizard, text, result, onClose }: StepProps & { result: StudioResult; onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const { photoAssetId, selected } = wizard.state;
-  const isSelected = selected.includes(result.assetId);
-  useEffect(() => dialog.current?.showModal(), []);
+export function Lightbox({ result, onClose }: LightboxProps) {
+  const slot = useSlot();
+  const { text, state, toggle, previewUrl } = useStudio();
+  const { Actions, Button, Dialog, Icon, Photo } = useStudioComponents();
+  const { photoAssetId } = state;
+  const selected = state.selected.includes(result.assetId);
   return (
-    <dialog
-      ref={dialog}
-      aria-label={text.enlarge}
-      onClose={onClose}
-      onClick={(event) => event.target === dialog.current && dialog.current?.close()}
-    >
-      <div className="lightbox">
+    <Dialog label={text.enlarge} onClose={onClose}>
+      <div {...slot("lightbox")}>
         {photoAssetId && (
-          <figure>
-            <Photo src={wizard.api.previewUrl(photoAssetId, 1200)} alt="" />
-            <figcaption>{text.original}</figcaption>
+          <figure {...slot("lightbox-item", "lightbox-photo")}>
+            <Photo {...slot("lightbox-image")} src={previewUrl(photoAssetId, 1200)} alt="" />
+            <figcaption {...slot("lightbox-caption")}>{text.original}</figcaption>
           </figure>
         )}
-        <figure>
-          <Photo src={wizard.api.previewUrl(result.assetId, 1200)} alt="" />
-          <figcaption>
+        <figure {...slot("lightbox-item")}>
+          <Photo {...slot("lightbox-image")} src={previewUrl(result.assetId, 1200)} alt="" />
+          <figcaption {...slot("lightbox-caption")}>
             {result.width} × {result.height} px
           </figcaption>
         </figure>
       </div>
-      <footer className="actions">
-        <Button tone="quiet" onClick={() => dialog.current?.close()}>
-          {text.close}
+      <Actions
+        start={
+          <Button tone="quiet" onClick={onClose}>
+            {text.close}
+          </Button>
+        }
+      >
+        <Button tone={selected ? "plain" : "primary"} aria-pressed={selected} onClick={() => toggle(result.assetId)}>
+          {selected && <Icon name="check" />}
+          {selected ? text.selected : text.select}
         </Button>
-        <span className="spacer" />
-        <Button tone={isSelected ? "plain" : "primary"} aria-pressed={isSelected} onClick={() => wizard.toggle(result.assetId)}>
-          {isSelected && <Icon name="check" />}
-          {isSelected ? text.selected : text.select}
-        </Button>
-      </footer>
-    </dialog>
+      </Actions>
+    </Dialog>
   );
 }

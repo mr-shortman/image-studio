@@ -49,6 +49,7 @@ const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
 const PLANNED_AT_START = 3;
 
 const newShot = (text: string): Shot => ({ id: crypto.randomUUID(), text });
+/** Noch nicht gestartet, der Text ist änderbar. */
 export const isPlanned = (shot: Shot) => !shot.jobId && !shot.variant;
 export const isRunning = (shot: Shot) => shot.variant?.status === "running";
 
@@ -57,6 +58,7 @@ export function useWizard(options: {
   locale: Locale;
   productId?: string;
   defaultLook?: string;
+  aspectRatios: readonly AspectRatio[];
   ideas: string[];
   onError?: (error: { code: StudioErrorCode }) => void;
 }) {
@@ -75,6 +77,8 @@ export function useWizard(options: {
   const uploadRun = useRef(0);
   const onError = useRef(options.onError);
   onError.current = options.onError;
+  const aspectRatios = useRef(options.aspectRatios);
+  aspectRatios.current = options.aspectRatios;
 
   const patch = useCallback((change: Partial<WizardState>) => setState((s) => ({ ...s, ...change })), []);
   const fail = useCallback((reason: unknown): StudioErrorCode => {
@@ -135,7 +139,9 @@ export function useWizard(options: {
         const start = saved ?? INITIAL;
         const known = (lookId: string | undefined) => loaded.looks.some((look) => look.id === lookId);
         const lookId = [start.lookId, defaultLook].find(known) ?? loaded.looks[0]?.id;
-        setState({ ...start, lookId });
+        const ratios = aspectRatios.current;
+        const aspectRatio = saved && ratios.includes(saved.aspectRatio) ? saved.aspectRatio : ratios[0]!;
+        setState({ ...start, lookId, aspectRatio });
         setConfig(loaded);
         const running = [...start.versions, ...start.shots].filter(isRunning);
         for (const jobId of new Set(running.map((shot) => shot.jobId))) {
@@ -317,8 +323,6 @@ export function useWizard(options: {
     reset: () => setState((s) => ({ ...INITIAL, lookId: s.lookId, aspectRatio: s.aspectRatio })),
   };
 }
-
-export type Wizard = ReturnType<typeof useWizard>;
 
 function readSaved(key: string): WizardState | null {
   try {

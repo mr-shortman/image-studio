@@ -27,7 +27,7 @@ import { ImageStudio } from "image-studio/react";
   endpoint="/api/image-studio"
   product={{ id: "kranz-12" }}
   onSelect={(images) => saveToProduct(images)}
-  style={{ "--is-accent": "#1f5a41", "--is-on-accent": "#fff" }}
+  theme={{ accent: "#1f5a41", onAccent: "#fff" }}
 />
 ```
 
@@ -62,8 +62,87 @@ export const PUT = studio.fetch;
 - Die Beispiele lassen jeden zu (`authorize`) und lauschen deshalb nur auf `localhost`.
 - Eigene Stimmungen: `looks` um `{ id, version, label, setImage }` ergänzen. `setImage` ist das Bild einer leeren Kulisse.
 
-Theme-Variablen: `--is-accent`, `--is-on-accent`, `--is-surface`, `--is-ground`, `--is-text`, `--is-muted`,
-`--is-border`, `--is-danger`, `--is-radius`, `--is-font`. Hell und Dunkel folgen dem `color-scheme` der App.
+## Anpassen
+
+Von wenig nach viel. Alles lässt sich kombinieren, und `pnpm dev` zeigt jede Stufe als Beispiel.
+
+| Ziel | Mittel |
+|---|---|
+| Farben, Formen, Schrift, Abstände | `theme` |
+| Texte, Anrede, weitere Sprache | `text` |
+| Schritte und Formate weglassen | `features`, `aspectRatios` |
+| Einzelne Elemente gestalten | `::part(name)`, `classNames`, `css` |
+| Button, Dialog oder ganze Schritte ersetzen | `components` |
+| Komplett eigene Oberfläche | `useImageStudio()` |
+
+### Aussehen, Texte und Ablauf
+
+```tsx
+<ImageStudio
+  theme={{ accent: "var(--primary)", radius: "4px", radiusControl: "4px", space: "3px", colorScheme: "light" }}
+  text={{ photoTitle: "Welches Produkt möchten Sie zeigen?", errors: { busy: "Bitte gleich noch einmal." } }}
+  features={{ variants: false, withoutPhoto: false, wish: false }}
+  aspectRatios={["4:5", "1:1"]}
+/>
+```
+
+- Alle Werte stehen in [theme.ts](packages/image-studio/src/react/theme.ts). Im CSS der App heißen sie `--is-accent`, `--is-radius-control` usw.
+- Ohne `colorScheme` folgen Hell und Dunkel dem `color-scheme` der App. Schaltet sie nur eine Klasse um, `colorScheme` mitgeben.
+- Alle Texte stehen in [strings.ts](packages/image-studio/src/react/strings.ts). `locale` bleibt `"de"` oder `"en"` und bestimmt auch die Sprache der Bildkontrolle.
+- Ohne `variants` wird das Bild aus Schritt 2 direkt übernommen.
+- Das Studio füllt eine vorgegebene Höhe aus, z. B. `style={{ height: "100%" }}`. Die Mindesthöhe regelt `theme.minHeight`.
+
+### Einzelne Elemente
+
+Jedes Element hat einen Namen aus [slots.ts](packages/image-studio/src/react/slots.ts). Im CSS der App:
+
+```css
+.studio::part(root) { border: 0; }
+.studio::part(button-primary) { text-transform: uppercase; }
+```
+
+(`.studio` ist der eigene `className` am `<ImageStudio>`.) In der Prop `css` heißen dieselben Elemente `.is-root` und `.is-button-primary`.
+
+### Komponenten und Klassen der App
+
+Das Studio liegt normalerweise in einem Shadow Root. CSS der App wirkt dort nicht, also auch nicht auf eigene Komponenten.
+Mit `isolated={false}` liegt es normal im Dokument:
+
+```tsx
+import { ImageStudio, useStudio, type StudioComponents } from "image-studio/react";
+
+// Außerhalb des Renderns anlegen, sonst geht der Zustand der Komponenten verloren
+const components: Partial<StudioComponents> = {
+  Button: ({ tone, busy, ...props }) => (
+    <Button type="button" variant={tone === "primary" ? "default" : "ghost"} {...props} disabled={props.disabled || busy} />
+  ),
+  Stepper: () => <Progress value={useStudio().state.step} max={3} />,
+};
+
+<ImageStudio isolated={false} cssLayer="image-studio" components={components} classNames={{ root: "border-0 shadow-lg" }} />
+```
+
+Damit Klassen von Tailwind 4 Vorrang haben, die Ebene des Studios einmal im CSS der App einordnen:
+
+```css
+@layer theme, base, image-studio, components, utilities;
+```
+
+- Austauschbar ist alles in [components.ts](packages/image-studio/src/react/components.ts), vom Icon bis zum ganzen Schritt.
+- `useStudio()` liefert eigenen Komponenten Zustand und Aktionen, `defaultComponents` die mitgelieferten zum Weiterverwenden.
+- Ausblenden: `components={{ Stepper: () => null }}`.
+- `unstyled` lässt das mitgelieferte CSS ganz weg.
+
+### Eigene Oberfläche
+
+`useImageStudio()` liefert Upload, Aufträge, Versionen, Auswahl und Wiederaufnahme ohne eine Zeile Oberfläche:
+
+```tsx
+const studio = useImageStudio({ endpoint: "/api/image-studio", onSelect });
+// studio.choosePhoto(file), studio.propose(), studio.refine("heller"), studio.finish([result]) …
+```
+
+Ein vollständiges Beispiel steht in [Headless.tsx](examples/vite/src/Headless.tsx).
 
 ## Entwickeln
 
