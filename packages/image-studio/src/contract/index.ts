@@ -1,5 +1,5 @@
 /** Gemeinsamer Vertrag zwischen Komponente und Server. Keine Laufzeit-Abhängigkeiten. */
-export const CONTRACT_VERSION = 5;
+export const CONTRACT_VERSION = 6;
 
 export const ASPECT_RATIOS = ["1:1", "4:5", "3:4", "16:9"] as const;
 export type AspectRatio = (typeof ASPECT_RATIOS)[number];
@@ -92,6 +92,15 @@ export type ImagesRequest = {
   /** Der Durchlauf, zu dem die Bilder gehören. Der Server trägt fertige Bilder dort selbst ein. */
   sessionId?: string;
 };
+
+/** wishes: besondere Wünsche zum hochgeladenen Foto. variants: weitere Aufnahmen zu einem fertigen Bild. */
+export const IDEA_KINDS = ["wishes", "variants"] as const;
+export type IdeaKind = (typeof IDEA_KINDS)[number];
+
+/** Bittet um Ideen, die zu einem Bild passen. */
+export type IdeasRequest = { kind: IdeaKind; assetId: string; locale: Locale };
+/** Leer, wenn der Server keine Ideen liefern kann. Dann gelten die festen aus den Texten. */
+export type IdeasResponse = { ideas: string[] };
 
 /** Was die automatische Kontrolle gegenüber dem Foto bemängelt. */
 export type Review = { added: string[]; missing: string[] };

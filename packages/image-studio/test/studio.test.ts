@@ -3,13 +3,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImagesJob, Review, UploadTicket } from "../src/contract/index.js";
 import {
   createImageStudio,
   defaultLooks,
   fileStorage,
   type GenerateInput,
+  type IdeasInput,
   type ImageModel,
   type ImageStudioHandler,
   type ImageStudioOptions,
@@ -149,6 +150,20 @@ describe("Ablauf", () => {
     expect(result.review).toEqual(STAND);
   });
 
+  it("bezahlt einen bekannten Befund des Ausgangsbildes nicht bei jeder Variante noch einmal", async () => {
+    const { model, generated } = fakeModel(Array<Review>(6).fill(STAND));
+    const studio = setup({ model });
+    const photoAssetId = await upload(studio, await picture("red"));
+    const base = (await run(studio, { photoAssetId })).variants[0]!.result!;
+    expect(generated).toHaveLength(2);
+
+    const body = { photoAssetId, task: "variants", baseAssetId: base.assetId, texts: ["Nah", "Von links", "Von oben"] };
+    const job = await run(studio, body);
+    expect(generated).toHaveLength(2 + 3);
+    // Der Hinweis bleibt am Bild, der Nutzer entscheidet
+    expect(job.variants.map((variant) => variant.result!.review)).toEqual([STAND, STAND, STAND]);
+  });
+
   it("liefert das Bild auch dann, wenn die Kontrolle ausfällt", async () => {
     const { model } = fakeModel();
     const studio = setup({ model: { ...model, review: () => Promise.reject(new Error("Ausfall")) } });
@@ -217,6 +232,54 @@ describe("Ablauf", () => {
     const job = await run(studio, { task: "variants", baseAssetId, texts: ["gut", "kaputt", "gut"] });
     expect(job.variants.map((variant) => variant.status)).toEqual(["done", "failed", "done"]);
     expect(JSON.stringify(job)).not.toContain("geheim");
+  });
+});
+
+describe("Ideen", () => {
+  const ask = (studio: ImageStudioHandler, assetId: string, tenant = "a", kind = "variants") =>
+    call(studio, "POST", "/ideas", { kind, assetId, locale: "de" }, tenant);
+
+  it("fragt je Bild einmal, nennt die Wünsche und liefert nur Brauchbares", async () => {
+    const asked: IdeasInput[] = [];
+    const studio = setup({
+      model: {
+        ...fakeModel().model,
+        ideas: async (input) => {
+          asked.push(input);
+          return [" Nah an die Rosen ", "", "Nah an die Rosen", "x".repeat(200), "a", "b", "c", "d", "e", "f"];
+        },
+      },
+    });
+    const { assetId } = (await run(studio, { texts: ["Tulpen"] })).variants[0]!.result!;
+    const expected = { ideas: ["Nah an die Rosen", "A", "B", "C", "D", "E"] };
+    expect(await (await ask(studio, assetId)).json()).toEqual(expected);
+    expect(await (await ask(studio, assetId)).json()).toEqual(expected);
+    expect(asked).toMatchObject([{ kind: "variants", wishes: ["Tulpen"], count: 6, locale: "de" }]);
+    expect((await ask(studio, assetId, "b")).status).toBe(404);
+
+    // Wünsche zum selben Bild sind eine eigene Frage
+    expect(await (await ask(studio, assetId, "a", "wishes")).json()).toEqual({ ideas: expected.ideas.slice(0, 4) });
+    expect(asked[1]).toMatchObject({ kind: "wishes", count: 4 });
+    expect((await ask(studio, assetId, "a", "quatsch")).status).toBe(400);
+  });
+
+  it("fragt bei gleichzeitigen Anfragen und nach einer leeren Antwort nicht erneut", async () => {
+    const ideas = vi.fn(async () => [] as string[]);
+    const studio = setup({ model: { ...fakeModel().model, ideas } });
+    const assetId = await upload(studio, await picture("red"));
+    const answers = await Promise.all([ask(studio, assetId), ask(studio, assetId)]);
+    answers.push(await ask(studio, assetId));
+    for (const answer of answers) expect(await answer.json()).toEqual({ ideas: [] });
+    expect(ideas).toHaveBeenCalledTimes(1);
+  });
+
+  it("bleibt im Tagesbudget und kommt ohne Ideen vom Modell aus", async () => {
+    const ideas = vi.fn(async () => ["a"]);
+    const studio = setup({ model: { ...fakeModel().model, ideas, costPerIdeasUsd: 2 }, limits: { dailyBudgetUsd: 1 } });
+    const assetId = await upload(studio, await picture("red"));
+    expect(await (await ask(studio, assetId)).json()).toEqual({ error: "budget-exceeded" });
+    expect(ideas).not.toHaveBeenCalled();
+    expect(await (await ask(setup(), assetId)).json()).toEqual({ ideas: [] });
   });
 });
 

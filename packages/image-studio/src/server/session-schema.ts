@@ -82,6 +82,7 @@ const state: z.ZodType<SessionState> = z.object({
   currentId: id.optional(),
   approvedId: id.optional(),
   shots,
+  awaitingIdeas: z.boolean().optional(),
   selected: z.array(id).max(2 * MAX_IMAGES),
   takenOver: z.boolean().optional(),
 });

@@ -145,3 +145,61 @@ Ignore changes of camera angle, light, background, small leaves and tiny filler 
   }
 Describe each finding in two to four words in ${language}.`;
 }
+
+const IDEA_EXAMPLES = {
+  German: `"Nahaufnahme der weißen Rosen", "Schräg von der Seite", "Viel freier Platz links daneben"`,
+  English: `"Close-up of the white roses", "From the side at an angle", "Plenty of free space on the left"`,
+};
+
+/** Die Ideen landen unverändert als Wunsch in buildPrompt und stehen vorher kurz und änderbar in der Oberfläche. */
+export function buildIdeasPrompt(wishes: string[], count: number, language: keyof typeof IDEA_EXAMPLES): string {
+  return `The image is the approved shop photo of a florist product. Suggest ${count} further photos of exactly this product for the same shop page.
+Look at the image first: what the product is, which details are worth showing, and where it stands.
+
+Rules for every idea:
+- Same series: wall, surface, surroundings, colours and mood stay as in the image. Never suggest another place, material, season or time of day.
+- Same product: only what is clearly visible in the image. Never add, remove or rearrange parts, and never add props, people, hands, vases or stands.
+- Clearly visible difference from the image and from the other ideas: a close-up of one particular detail, the product seen from the side, seen straight from above, small in the frame with much empty space on one side, cropped tightly so that it runs out of the frame, focus on one part with the rest blurred. Slight changes of camera angle or light are not enough.
+- Possible with this product: it has to stay in the same position and cannot show its back.
+
+Order them by usefulness for a customer who wants to buy the product. The first three must cover three different kinds of shot: a close-up of the most beautiful detail, another angle, and one with much empty space.
+Write each idea in ${language}, in three to seven plain everyday words a florist would use, with correct spelling${language === "German" ? " including ä, ö, ü and ß" : ""}. No photo jargon. Say concretely what is seen, from where, or on which side the space is. Name a flower only if you are sure of it, otherwise name its colour.
+Style: ${IDEA_EXAMPLES[language]}. No numbering, no full stop.${
+    wishes.length
+      ? `\nThe shop owner already asked for the following, so respect it and do not repeat it: ${wishes.map((wish) => `"${wish}"`).join(", ")}`
+      : ""
+  }`;
+}
+
+const WISH_EXAMPLES = {
+  German: `"Schrift auf der Schleife gut lesbar", "Preisschild weglassen", "Kerzen brennen", "Kranz flach liegend von oben zeigen", "Viel freier Platz rechts vom Strauß", "Goldene Kugeln schön zur Geltung bringen"`,
+  English: `"Lettering on the ribbon easy to read", "Leave out the price tag", "Candles are lit", "Show the wreath lying flat from above", "Plenty of free space right of the bouquet", "Bring out the golden baubles"`,
+};
+
+/**
+ * Die Wünsche landen unverändert als Zusatz in buildPrompt. Sie dürfen den Regeln dort nicht widersprechen und nichts
+ * nennen, was es nicht gibt: Das Bildmodell würde es erfinden. Deshalb muss jeder Wunsch erst belegt werden. Nur
+ * Wirkungen aufnehmen, die man bei 1K sieht: Wassertropfen auf Blüten hat das Bildmodell am 16.12.2026 stets ignoriert.
+ */
+export function buildWishesPrompt(count: number, language: keyof typeof WISH_EXAMPLES): string {
+  return `The image is a florist's casual phone photo of a product. From it, a professional shop photo of exactly this product will be made: new neutral background, good light, the whole product centred and unchanged. The florist may add one special wish. Suggest up to ${count} wishes that make sense for this particular photo.
+
+Go through these kinds in this order and take what fits:
+1. Something foreign attached to the product that does not belong in a shop photo, such as a price tag, a label or sticker, plastic wrap. Wish: leave it out.
+2. A ribbon, card or packaging with lettering. Wish: lettering easy to read.
+3. The product has candles. Wish: candles are lit.
+4. The product is a wreath or heart without candles; it would be shown standing upright. Wish: show it lying flat from above. Never for bouquets, vases or anything with candles.
+5. The one detail that makes this product special, such as decorations, cones, a striking bloom. Wish: bring it out. At most one.
+6. Always, as the last one: room for text in the shop. Wish: plenty of free space on one side of the product; name the product and the side.
+For each, put into "seen" in English which part it is about and where exactly in the image it is. Set "onProduct" to false if it only stands, lies or hangs next to or behind the product, like a sign, furniture or another product. Then write the wish into "wish".
+
+Rules:
+- Most photos have nothing of kind 1 or 2. Then use only the others. Never mention a ribbon, card, label or damage that is not in the image.
+- Apart from kinds 3 and 4 the product stays exactly as it is. Never suggest turning, moving, straightening, tidying, adding, replacing or recolouring flowers or parts.
+- Never mention background, surroundings, objects next to the product, mood, brightness, image format, camera, focus or blur.
+- Never quote names or lettering from ribbons, cards or labels.
+- Each wish has a clearly visible effect on the photo and is different from the others. Two good wishes are better than four far-fetched ones.
+
+Write each wish in ${language}, in two to six plain everyday words a florist would use, with correct spelling${language === "German" ? " including ä, ö, ü and ß" : ""}. Name a flower only if you are sure of it, otherwise name its colour.
+Style: ${WISH_EXAMPLES[language]}. Vary the wording. No numbering, no full stop.`;
+}

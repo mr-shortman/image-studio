@@ -1,5 +1,7 @@
 import type {
   ErrorCode,
+  IdeasRequest,
+  IdeasResponse,
   ImagesJob,
   ImagesRequest,
   PreviewWidth,
@@ -22,6 +24,8 @@ export class ApiError extends Error {
 
 const POLL_MS = 900;
 const OFFLINE_POLL_MS = 5000;
+/** Länger lohnt sich das Warten nicht, dann gelten die festen Ideen. */
+const IDEAS_LIMIT_MS = 15_000;
 
 export type Api = ReturnType<typeof createApi>;
 
@@ -90,13 +94,13 @@ export function createApi(endpoint: string) {
   }
   const get = async <T>(path: string, signal: AbortSignal) =>
     (await send(root + path, { signal })).json() as Promise<T>;
-  const write = async <T>(method: "POST" | "PUT", path: string, body: unknown, keepalive = false) =>
+  const write = async <T>(method: "POST" | "PUT", path: string, body: unknown, init: RequestInit = {}) =>
     (
       await send(root + path, {
         method,
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-        keepalive,
+        ...init,
       })
     ).json() as Promise<T>;
   /** Der Server nennt Pfade relativ zu seiner eigenen Adresse, der Speicher auch vollständige URLs. */
@@ -109,11 +113,13 @@ export function createApi(endpoint: string) {
     config: (signal: AbortSignal) => get<StudioConfig>("/config", signal),
     start: (request: Omit<ImagesRequest, "idempotencyKey">) =>
       write<ImagesJob>("POST", "/jobs", { ...request, idempotencyKey: crypto.randomUUID() }),
+    ideas: (request: IdeasRequest) =>
+      write<IdeasResponse>("POST", "/ideas", request, { signal: AbortSignal.timeout(IDEAS_LIMIT_MS) }),
     sessions: (query: Record<string, string>, signal: AbortSignal) =>
       get<SessionPage>(`/sessions?${new URLSearchParams(query)}`, signal),
     /** keepalive: Die Anfrage geht auch dann noch raus, wenn der Nutzer die Seite gerade schließt. */
     saveSession: (id: string, session: SessionWrite, keepalive: boolean) =>
-      write<{ updatedAt: number }>("PUT", `/sessions/${id}`, session, keepalive),
+      write<{ updatedAt: number }>("PUT", `/sessions/${id}`, session, { keepalive }),
     /** Meldet über onProgress den Anteil, der schon übertragen ist (0 bis 1). */
     async upload(file: Blob, onProgress: (share: number) => void): Promise<string> {
       const ticket = await write<UploadTicket>("POST", "/uploads", { contentType: file.type, size: file.size });

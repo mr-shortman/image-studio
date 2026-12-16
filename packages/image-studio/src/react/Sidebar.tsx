@@ -8,14 +8,20 @@ export type SidebarProps = {
   onNavigate?: () => void;
 };
 
+/** So viele Durchläufe in Arbeit sind auch eingeklappt zu sehen. */
+const WORKING_PREVIEW = 2;
+
 /**
  * Alle Durchläufe: oben, was auf den Nutzer wartet. Was gerade entsteht und was archiviert ist, liegt
- * eingeklappt im Fuß. Fertige Bilder bringen ihren Durchlauf von selbst wieder nach oben.
+ * eingeklappt im Fuß, die neuesten in Arbeit bleiben sichtbar. Fertige Bilder bringen ihren Durchlauf von
+ * selbst wieder nach oben.
  */
 export function Sidebar({ onNavigate }: SidebarProps) {
   const slot = useSlot();
   const { text, config, sessions: list, reset, loadMoreSessions } = useStudio();
   const { Button, Icon } = useStudioComponents();
+  // Es ist immer nur ein Abschnitt offen, sonst bleibt der Liste darüber kein Platz
+  const [open, setOpen] = useState<"working" | "archive" | null>(null);
   if (!list) return null;
 
   const groups = { waiting: [] as Session[], working: [] as Session[], archived: [] as Session[] };
@@ -24,6 +30,9 @@ export function Sidebar({ onNavigate }: SidebarProps) {
     groups[group].push(session);
   }
   const rows = (sessions: Session[]) => <Rows sessions={sessions} onNavigate={onNavigate} />;
+  const hasOpen = (sessions: Session[]) => sessions.some((session) => session.id === list.openId);
+  const archiveOpen = open === "archive";
+  const working = open === "working" ? groups.working : groups.working.slice(0, WORKING_PREVIEW);
 
   return (
     <nav {...slot("runs")} aria-label={text.runs}>
@@ -47,22 +56,34 @@ export function Sidebar({ onNavigate }: SidebarProps) {
             label={text.workingRuns}
             count={groups.working.length}
             mark={<span {...slot("spinner")} />}
-            current={groups.working.some((session) => session.id === list.openId)}
+            open={open === "working"}
+            current={hasOpen(groups.working) && !hasOpen(working)}
+            onToggle={
+              groups.working.length > WORKING_PREVIEW
+                ? () => setOpen(open === "working" ? null : "working")
+                : undefined
+            }
           >
-            {rows(groups.working)}
+            {rows(working)}
           </Section>
         )}
         <Section
           label={text.archive}
-          current={groups.archived.some((session) => session.id === list.openId)}
-          onOpen={() => {
+          open={archiveOpen}
+          current={hasOpen(groups.archived) && !archiveOpen}
+          onToggle={() => {
+            setOpen(archiveOpen ? null : "archive");
             // Scheitert das Laden, bleibt der Button zum Nachladen stehen
-            if (!list.archiveLoaded) void loadMoreSessions(true).catch(() => {});
+            if (!archiveOpen && !list.archiveLoaded) void loadMoreSessions(true).catch(() => {});
           }}
         >
-          {rows(groups.archived)}
-          {list.archiveLoaded && groups.archived.length === 0 && <p {...slot("run-note")}>{text.archiveEmpty}</p>}
-          {(list.moreArchived || !list.archiveLoaded) && <MoreButton archived />}
+          {archiveOpen && (
+            <>
+              {rows(groups.archived)}
+              {list.archiveLoaded && groups.archived.length === 0 && <p {...slot("run-note")}>{text.archiveEmpty}</p>}
+              {(list.moreArchived || !list.archiveLoaded) && <MoreButton archived />}
+            </>
+          )}
         </Section>
         <p {...slot("run-note")} role="status">
           {list.unsaved ? (
@@ -80,30 +101,38 @@ function Section(props: {
   label: string;
   count?: number;
   mark?: ReactNode;
-  /** Der offene Durchlauf steckt in diesem Abschnitt. */
+  open: boolean;
+  /** Der offene Durchlauf steckt in diesem Abschnitt, ist aber gerade nicht zu sehen. */
   current: boolean;
-  onOpen?: () => void;
+  /** Fehlt, wenn schon alles zu sehen ist. */
+  onToggle?: () => void;
+  /** Was im jetzigen Zustand zu sehen ist, auch eingeklappt. */
   children: ReactNode;
 }) {
   const slot = useSlot();
   const { Icon } = useStudioComponents();
+  const title = slot("run-section-title", props.current && "run-section-current");
+  const label = (
+    <>
+      {props.label}
+      {props.count !== undefined && <small {...slot("run-section-count")}>{props.count}</small>}
+      {props.mark}
+    </>
+  );
   return (
-    // Gleicher Name: Es ist immer nur ein Abschnitt offen, sonst bleibt der Liste darüber kein Platz
-    <details
-      {...slot("run-section")}
-      name="image-studio-runs"
-      onToggle={(event) => event.currentTarget.open && props.onOpen?.()}
-    >
-      <summary {...slot("run-section-title", props.current && "run-section-current")}>
-        <span {...slot("run-section-icon")}>
-          <Icon name="chevron" />
-        </span>
-        {props.label}
-        {props.count !== undefined && <small {...slot("run-section-count")}>{props.count}</small>}
-        {props.mark}
-      </summary>
-      <div {...slot("run-section-body")}>{props.children}</div>
-    </details>
+    <div {...slot("run-section")}>
+      {props.onToggle ? (
+        <button {...title} type="button" aria-expanded={props.open} onClick={props.onToggle}>
+          <span {...slot("run-section-icon")}>
+            <Icon name="chevron" />
+          </span>
+          {label}
+        </button>
+      ) : (
+        <div {...title}>{label}</div>
+      )}
+      {props.children && <div {...slot("run-section-body")}>{props.children}</div>}
+    </div>
   );
 }
 

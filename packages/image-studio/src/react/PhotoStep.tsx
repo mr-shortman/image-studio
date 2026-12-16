@@ -2,15 +2,17 @@ import type { CSSProperties } from "react";
 import { OWN_LOOK, ratioOf } from "../contract/index.js";
 import { useSlot, useStudio, useStudioComponents } from "./context.js";
 import { useSettled } from "./motion.js";
-import { FileButton, useDrop, useFileInput } from "./ui.js";
+import { FileButton, useDrop, useFileInput, usePaste } from "./ui.js";
 
 export function PhotoStep() {
   const slot = useSlot();
   const studio = useStudio();
-  const { Actions, Button, DropZone, FormatPicker, Heading, LookPicker, Status, TextField } = useStudioComponents();
+  const { Actions, Button, DropZone, FormatPicker, Heading, LookPicker, Status, Suggestions, TextField } = useStudioComponents();
   const { text, state, update, upload, config, features } = studio;
   const choosePhoto = (file: File) => void studio.choosePhoto(file);
   const { over, ...dropHandlers } = useDrop(choosePhoto);
+  // Wer sich für eine Beschreibung entschieden hat, ist nicht mehr bei der Fotoauswahl
+  usePaste(choosePhoto, !state.withoutPhoto || upload !== null);
   const error = studio.error ? text.errors[studio.error] : undefined;
   // Nach dem Hochladen bleibt die lokale Vorschau stehen, bis die vom Server geladen ist
   const photo = upload?.previewUrl ?? (state.photoAssetId && studio.previewUrl(state.photoAssetId, 1200));
@@ -81,12 +83,22 @@ export function PhotoStep() {
             <LookPicker />
             <FormatPicker />
             {!free && features.wish && (
-              <label {...slot("field")}>
-                <span {...slot("field-label")}>
-                  {text.wish} <small {...slot("field-hint")}>{text.optional}</small>
-                </span>
-                {textField}
-              </label>
+              <div {...slot("field")}>
+                <label>
+                  <span {...slot("field-label")}>
+                    {text.wish} <small {...slot("field-hint")}>{text.optional}</small>
+                  </span>
+                  {textField}
+                </label>
+                {studio.findingWishes ? (
+                  <div {...slot("suggestions")} aria-hidden="true">
+                    <span {...slot("suggestion", "suggestion-pending")} />
+                    <span {...slot("suggestion", "suggestion-pending")} />
+                  </div>
+                ) : (
+                  <Suggestions adding items={studio.wishIdeas} onPick={studio.addWish} />
+                )}
+              </div>
             )}
           </div>
         </div>

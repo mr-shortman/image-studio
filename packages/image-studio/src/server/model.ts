@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import { ratioOf, type CropRatio, type Locale, type Review } from "../contract/index.js";
+import { ratioOf, type CropRatio, type IdeaKind, type Locale, type Review } from "../contract/index.js";
 import type { CropSeams } from "./crop.js";
 import type { ReviewExtension } from "./prompts.js";
 
@@ -27,6 +27,17 @@ export type ReviewInput = {
   /** Nur bei "crop" mit ergänztem Rand: Zu prüfen sind dann allein die neuen Ränder. */
   extension?: ReviewExtension;
 };
+export type IdeasInput = {
+  /** Was gesucht ist: Wünsche für den ersten Vorschlag oder Varianten eines fertigen Bildes. */
+  kind: IdeaKind;
+  /** Bei "wishes" das Foto des Nutzers, bei "variants" das fertige Bild. */
+  image: Buffer;
+  /** Was der Nutzer bisher gewünscht hat. */
+  wishes: string[];
+  /** So viele Ideen sollen es sein, die besten zuerst. */
+  count: number;
+  locale: Locale;
+};
 
 export type ImageModel = {
   name: string;
@@ -37,6 +48,10 @@ export type ImageModel = {
   generate(input: GenerateInput): Promise<Buffer>;
   /** Vergleicht das Ergebnis mit dem Foto. Ohne diese Methode entfällt die Kontrolle. */
   review?(input: ReviewInput): Promise<Review>;
+  /** Schlägt Wünsche oder Varianten vor, die zum Bild passen. Ohne diese Methode gelten die festen Ideen aus den Texten. */
+  ideas?(input: IdeasInput): Promise<string[]>;
+  /** Kosten für einen Aufruf von `ideas`. */
+  costPerIdeasUsd?: number;
 };
 
 /** Platzhalter für die Entwicklung der Oberfläche. Ruft kein Bildmodell auf und kostet nichts. */

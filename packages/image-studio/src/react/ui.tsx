@@ -240,6 +240,28 @@ export function useDrop(onFile: (file: File) => void) {
   };
 }
 
+/**
+ * Nimmt ein Bild aus der Zwischenablage an, egal wo auf der Seite der Fokus liegt: Ohne Fokus landet das Ereignis am body
+ * und käme im Studio nie an. Eingabefelder behalten ihr eigenes Einfügen, auch die des Hosts.
+ */
+export function usePaste(onFile: (file: File) => void, enabled = true) {
+  useEffect(() => {
+    if (!enabled) return;
+    const paste = (event: ClipboardEvent) => {
+      // Im Shadow DOM nennt event.target nur das Studio selbst
+      const target = event.composedPath()[0];
+      if (event.defaultPrevented) return;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea"))) return;
+      const file = [...(event.clipboardData?.files ?? [])].find(({ type }) => type.startsWith("image/"));
+      if (!file) return;
+      event.preventDefault();
+      onFile(file);
+    };
+    document.addEventListener("paste", paste);
+    return () => document.removeEventListener("paste", paste);
+  });
+}
+
 export type PhotoProps = { src: string; alt: string; className?: string; part?: string };
 /** Blendet ein Bild erst ein, wenn es geladen ist. */
 export function Photo({ src, alt, className, part }: PhotoProps) {

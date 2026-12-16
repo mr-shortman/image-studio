@@ -17,6 +17,7 @@ import {
 } from "../contract/index.js";
 import { ApiError, type Api, type StudioErrorCode } from "./api.js";
 import type { SessionStore } from "./session-store.js";
+import { useIdeas } from "./useIdeas.js";
 
 const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
 const PLANNED_AT_START = 3;
@@ -24,6 +25,16 @@ const PLANNED_AT_START = 3;
 const newShot = (text: string): Shot => ({ id: crypto.randomUUID(), text });
 const RUNNING = { status: "running", step: "generating" } as const;
 const runningShot = (text: string): Shot => ({ ...newShot(text), variant: RUNNING });
+
+/** Plant Varianten nach den besten Ideen. Was der Nutzer inzwischen selbst geplant hat, bleibt. */
+const planIdeas = (state: SessionState, ideas: string[], max: number): SessionState => ({
+  ...state,
+  awaitingIdeas: false,
+  shots: [
+    ...state.shots,
+    ...ideas.slice(0, Math.max(0, Math.min(PLANNED_AT_START, max - state.shots.filter(isPlanned).length))).map(newShot),
+  ],
+});
 
 type Upload = { previewUrl: string; progress: number };
 
@@ -82,11 +93,16 @@ export function useWizard(options: {
   /** Darf der Nutzer einen eigenen Hintergrund hochladen? */
   ownBackground: boolean;
   aspectRatios: readonly AspectRatio[];
-  ideas: string[];
+  /** Gilt, wenn es keine passenden Ideen vom Server gibt. */
+  fixedIdeas: string[];
+  fixedWishes: string[];
+  /** Den Server nach Ideen fragen, die zum Bild passen? */
+  matchIdeas: boolean;
+  matchWishes: boolean;
   fail: (reason: unknown) => StudioErrorCode;
   onSelect: (results: StudioResult[]) => void | Promise<void>;
 }) {
-  const { api, config, store, session, locale, aspectRatios, ideas, fail, onSelect } = options;
+  const { api, config, store, session, locale, aspectRatios, fail, onSelect } = options;
   const sessionId = session?.id ?? "";
   const saved = session?.state ?? EMPTY_STATE;
 
@@ -131,6 +147,31 @@ export function useWizard(options: {
   const current = currentVersion(state);
   const approved = state.versions.find((shot) => shot.id === state.approvedId)?.variant?.result;
   const maxVariants = config?.limits.maxVariants ?? 8;
+
+  // Während ein anderes Foto hochlädt, gelten die Wünsche zum vorigen nicht mehr
+  const wishIdeas = useIdeas({
+    api,
+    kind: "wishes",
+    locale,
+    assetId: state.step === 1 && !local.upload ? state.photoAssetId : undefined,
+    enabled: options.matchWishes,
+    fallback: options.fixedWishes,
+  });
+  const hasPhoto = local.upload !== null || state.photoAssetId !== undefined;
+
+  const ideas = useIdeas({
+    api,
+    kind: "variants",
+    locale,
+    assetId: state.step === 1 ? undefined : (state.step === 2 ? current?.variant?.result : approved)?.assetId,
+    enabled: options.matchIdeas,
+    fallback: options.fixedIdeas,
+  });
+  const awaitingIdeas = state.step === 3 && approved !== undefined && state.awaitingIdeas === true;
+  // Der Nutzer war schneller als die Ideen, oder er hat die Seite inzwischen neu geladen
+  useEffect(() => {
+    if (awaitingIdeas && ideas) setState((s) => (s.awaitingIdeas ? planIdeas(s, ideas, maxVariants) : s));
+  }, [awaitingIdeas, ideas, maxVariants, setState]);
 
   useEffect(() => {
     const all = [previews.current, backgroundPreviews.current];
@@ -320,21 +361,19 @@ export function useWizard(options: {
   const approve = () => {
     const result = current?.variant?.result;
     if (!current || !result) return;
-    setState((s) =>
-      s.approvedId === current.id
-        ? { ...s, step: 3 }
-        : {
-            ...s,
-            step: 3,
-            approvedId: current.id,
-            // Bereits erzeugte Bilder bleiben, auch wenn danach eine andere Version freigegeben wird
-            shots: [
-              ...s.shots.filter((shot) => !isPlanned(shot)),
-              ...ideas.slice(0, Math.min(PLANNED_AT_START, maxVariants)).map(newShot),
-            ],
-            selected: [...new Set([result.assetId, ...s.selected])],
-          },
-    );
+    setState((s) => {
+      if (s.approvedId === current.id) return { ...s, step: 3 };
+      const next: SessionState = {
+        ...s,
+        step: 3,
+        approvedId: current.id,
+        awaitingIdeas: true,
+        // Bereits erzeugte Bilder bleiben, auch wenn danach eine andere Version freigegeben wird
+        shots: s.shots.filter((shot) => !isPlanned(shot)),
+        selected: [...new Set([result.assetId, ...s.selected])],
+      };
+      return ideas ? planIdeas(next, ideas, maxVariants) : next;
+    });
   };
 
   const createShots = (shots: Shot[]) => {
@@ -426,6 +465,10 @@ export function useWizard(options: {
     current,
     approved,
     maxVariants,
+    wishIdeas: wishIdeas ?? [],
+    findingWishes: state.step === 1 && hasPhoto && wishIdeas === undefined,
+    ideas: ideas ?? [],
+    pendingIdeas: awaitingIdeas ? Math.min(PLANNED_AT_START, maxVariants) : 0,
     choosePhoto,
     chooseBackground,
     lookUrl,

@@ -19,9 +19,9 @@ Ein Wizard mit drei Schritten. Jeder Schritt stellt eine Frage und hat genau ein
 
 | Schritt | Frage | Was passiert |
 |---|---|---|
-| 1 Foto | „Welches Produkt möchtest du zeigen?“, dann „Wie soll es wirken?“ | Foto hochladen, Stimmung oder eigenen Hintergrund und Format wählen, optional ein Wunsch. Ohne Foto geht es mit einer Beschreibung |
+| 1 Foto | „Welches Produkt möchtest du zeigen?“, dann „Wie soll es wirken?“ | Foto hochladen (auswählen, hineinziehen oder mit Strg+V einfügen), Stimmung oder eigenen Hintergrund und Format wählen, optional ein Wunsch mit Vorschlägen passend zum Foto. Ohne Foto geht es mit einer Beschreibung |
 | 2 Vorschlag | „Gefällt dir das Bild?“ | **Ein** sauberer Vorschlag. Änderungen in eigenen Worten oder per Vorschlag. Jede Änderung wird eine Version, man kann zurück. Das eigene Foto ist immer mit einem Klick zu sehen |
-| 3 Varianten | „Welche Varianten brauchst du?“, dann „Welche Bilder möchtest du übernehmen?“ | Drei Ideen sind vorbereitet, jede ist änderbar, eigene kommen dazu. Ein Klick erstellt alle. Fertige Bilder sind vorausgewählt |
+| 3 Varianten | „Welche Varianten brauchst du?“, dann „Welche Bilder möchtest du übernehmen?“ | Drei zum Bild passende Ideen sind vorbereitet, jede ist änderbar, eigene kommen dazu. Ein Klick erstellt alle. Fertige Bilder sind vorausgewählt |
 
 - Die Hauptaktion steht immer unten rechts und sagt, was passiert („4 Varianten erstellen“), auf Wunsch des Hosts mit Kosten.
 - Während ein Bild entsteht, steht die Kulisse schon da. Angezeigt wird der echte Arbeitsschritt, kein erfundener Prozentwert.
@@ -44,7 +44,7 @@ Jeder Durchlauf steht in der Seitenleiste mit Bild, Titel und dem nächsten Schr
 | Abschnitt | Inhalt |
 |---|---|
 | Oben | Was auf den Nutzer wartet, zuletzt geändertes zuerst |
-| Im Fuß: In Arbeit, eingeklappt | Es entstehen gerade Bilder. Danach geht der Durchlauf mit Punkt markiert wieder nach oben |
+| Im Fuß: In Arbeit, eingeklappt | Es entstehen gerade Bilder. Bis zu zwei Durchläufe sind auch eingeklappt zu sehen, ausklappen lässt es sich erst ab drei. Danach geht der Durchlauf mit Punkt markiert wieder nach oben |
 | Im Fuß: Archiv, eingeklappt | Vom Nutzer abgelegt. Wer dort neue Bilder erstellt, holt den Durchlauf zurück |
 
 - Der Fuß bleibt immer sichtbar, nur die Liste darüber scrollt. Es ist höchstens einer der beiden Abschnitte offen.
@@ -69,7 +69,8 @@ Die Regeln stehen in [prompts.ts](packages/image-studio/src/server/prompts.ts).
 
 Nach jedem Bild mit Foto vergleicht ein zweites Modell Foto und Ergebnis: Was ist hinzugekommen, was fehlt? Bei Befund wird **einmal** korrigiert,
 mit dem Grund im Auftrag. Bleibt etwas, erscheint das bessere der beiden Bilder mit Hinweis und dem Button „Korrigieren lassen“.
-Fällt die Kontrolle aus, kommt das Bild trotzdem. Alle bisherigen Wünsche eines Bildes werden mitgegeben, damit sie nicht als Fehler gelten.
+Hatte schon das Ausgangsbild einen Befund, wird nicht automatisch korrigiert: Der Nutzer kennt ihn, und jede Variante würde doppelt kosten. Der
+Hinweis bleibt. Fällt die Kontrolle aus, kommt das Bild trotzdem. Alle bisherigen Wünsche eines Bildes werden mitgegeben, damit sie nicht als Fehler gelten.
 
 Test am 15.12.2026 mit sieben Bildern, darunter No-Go und Wunschbild: `gemini-3.8-flash` lag siebenmal richtig, `gemini-3.5-flash-lite` fünfmal.
 
@@ -81,6 +82,37 @@ Hell und Dunkel mit. Verfeinern und Varianten gehen vom freigegebenen Bild aus.
 **Eigener Hintergrund:** Nutzer können statt einer Stimmung ein eigenes Bild hochladen. Es muss keine leere Kulisse sein: Was darauf steht, bleibt
 stehen, und die Kontrolle bekommt es als drittes Bild, damit sie es nicht bemängelt. Alles, was aus einem Bild entsteht, behält dessen Hintergrund.
 Der nächste Durchlauf übernimmt ihn. Abschaltbar mit `features.ownBackground`. Mit dem echten Modell noch nicht geprüft.
+
+### Vorschläge für den besonderen Wunsch
+
+Sobald das Foto hochgeladen ist, sieht es sich ein kleines Modell an und schlägt bis zu vier Wünsche vor. Sie stehen unter dem Feld, ein Tipp
+ergänzt den Text, mehrere lassen sich kombinieren.
+
+- Vorgeschlagen wird: Fremdes am Produkt weglassen (Etikett, Folie), Schrift lesbar zeigen, Kerzen brennen, Kranz oder Herz liegend von oben,
+  das eine besondere Detail und freier Platz auf einer Seite.
+- Nicht vorgeschlagen wird, was das Produkt umbaut oder was Stimmung und Format schon regeln. Namen auf Schleifen nennt das Modell nicht.
+- Vorgeschlagen wird nur, was das Bildmodell auch sichtbar umsetzt. Wassertropfen auf Blüten ignorierte es in drei von drei Versuchen.
+- Das Modell muss zu jedem Wunsch erst sagen, was es wo sieht und ob es zum Produkt gehört. Ohne das schlug es eine lesbare Schleife vor, wo keine
+  war, und das Bildmodell hätte sie erfunden.
+- Gefragt wird je Foto und Sprache einmal. Kommt nichts, bleibt das Feld ohne Vorschläge, eine Meldung gibt es nicht.
+
+Test am 16.12.2026 mit `gemini-3.5-flash-lite`: drei Handyfotos und zehn Shopbilder, je mehrmals, Antwort in rund einer Sekunde. Mit Vorschlägen
+erstellt wurden unter anderem ein Adventskranz ohne Etikett mit brennenden Kerzen, ein liegender Kranz von oben und ein Herz mit freiem Platz
+rechts. Diese Wünsche waren im Bild zu sehen, die Kontrolle bemängelte keinen. Danach kam nur noch die Vorgabe dazu, freien Platz immer als letzten
+Wunsch zu nennen. Sie ist mit dem echten Modell noch nicht geprüft; vorher bekamen schlichte Sträuße oft nur einen Vorschlag.
+
+### Ideen für Varianten
+
+Sobald ein Vorschlag fertig ist, sieht sich ein kleines Modell das Bild an und schlägt sechs weitere Aufnahmen vor. Drei davon sind in Schritt 3
+eingeplant, der Rest steht darunter zum Antippen. So entstehen passende Varianten ohne jede Eingabe.
+
+- Jede Idee bleibt bei Kulisse, Licht und Produkt des Bildes. Neue Orte, Requisiten oder Personen schlägt das Modell nicht vor.
+- Die ersten drei sind verschiedene Aufnahmen: Nahaufnahme des schönsten Details, anderer Blickwinkel, viel freier Platz.
+- Gefragt wird schon in Schritt 2, je Bild und Sprache einmal, auch bei mehreren Tabs. Wer schneller weitergeht, sieht kurz Platzhalter.
+- Fällt das Modell aus, ist das Budget aufgebraucht oder dauert es über 15 Sekunden, gelten die festen Ideen aus den Texten.
+
+Test am 15.12.2026 mit sechs Shopbildern: `gemini-3.5-flash-lite` antwortet in 1 bis 1,5 Sekunden, `gemini-3.8-flash` in 9 bis 17 Sekunden ohne
+deutlich bessere Ideen. Drei daraus erstellte Varianten eines Rosenstraußes blieben alle in der Kulisse und unterschieden sich klar.
 
 ### Bisherige Messung
 
@@ -102,6 +134,7 @@ Direkt über die Gemini API, ohne Zwischenhändler und dessen Aufladegebühr.
 |---|---|---|
 | Bild, 1K (1024 px) | `gemini-nano-banana-3` | ca. 0,05 |
 | Kontrolle | `gemini-3.8-flash` | ca. 0,003 (ab 1.1.2027 laut Preisliste doppelt) |
+| Ideen für Wünsche und Varianten | `gemini-3.5-flash-lite` | ca. 0,0006 je Anfrage, im Budget mit 0,001 gerechnet |
 | Zuschneiden (Rahmen im Bild) | kein Modell | 0 |
 | Rand ergänzen | `gemini-nano-banana-3` | ca. 0,05, mit Korrektur ca. 0,11 |
 
@@ -129,6 +162,7 @@ Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (25 KB gepackt) und `ima
 | GET | `/looks/:id` | Bild der Kulisse |
 | POST, PUT | `/uploads`, `/uploads/:id` | Foto hochladen |
 | POST | `/jobs` | `proposal`, `refine`, `variants` oder `crop` starten |
+| POST | `/ideas` | `wishes` zu einem Foto oder `variants` zu einem fertigen Bild |
 | GET | `/jobs/:id` | Stand aller Bilder eines Auftrags |
 | GET | `/sessions?product=&archived=1&after=` | Durchläufe, 50 pro Seite. Nur mit Datenbank |
 | PUT | `/sessions/:id` | Durchlauf speichern. Nur mit Datenbank |
@@ -151,7 +185,8 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 - Das Produkt ist neu gezeichnet. Nach Auswertungen der Kommissionsleitlinien zu Art. 50 KI-VO zählt, ob das Bild über das echte Produkt täuscht.
   Deshalb der Vergleich mit dem Foto und die Kontrolle.
 - Bilder ohne Foto sind Symbolbilder (`origin: "ai-full"`) und dürfen nicht als Produktfoto erscheinen.
-- Fotos gehen an Google und liegen in Cloudflare R2 (EU). Auftragsverarbeitung und Datenschutzhinweis sind zu klären, auch wegen Namen auf Schleifen.
+- Fotos gehen an Google und liegen in Cloudflare R2 (EU). Für die Wunschvorschläge gehen sie schon beim Hochladen an Google, nicht erst mit
+  „Vorschlag erstellen“. Auftragsverarbeitung und Datenschutzhinweis sind zu klären, auch wegen Namen auf Schleifen.
 
 ## 8. Offen
 
@@ -174,4 +209,6 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 | 15.12.2026 | Magic Crop: Zuschneiden bleibt bei `POST /jobs` (Vertrag Version 4). Im Bild wird ohne Modell zugeschnitten; bei fehlender Fläche ergänzt das Modell nur den grauen Rand, der originale Bildteil kommt mit ~24 px Übergang darüber. Zusätzliche Formate (4:3, 3:2, 9:16) nur für `crop` |
 | 15.12.2026 | Seitenleiste nach dem Vorbild von T3 Code. Datenbank ist optional und kommt vom Host, das Paket bringt keinen Treiber mit |
 | 15.12.2026 | Eigener Hintergrund als weitere Stimmung mit der festen id `own` (Vertrag Version 5), nicht als eigener Schritt |
+| 15.12.2026 | Ideen für Varianten kommen passend zum Bild von einem kleinen Modell (Vertrag Version 6). Sie ändern nie die Kulisse, damit die Bilder eine Serie bleiben |
+| 16.12.2026 | Auch der besondere Wunsch bekommt Vorschläge passend zum Foto, über denselben Endpunkt `/ideas` mit `kind`. Nichts wird von selbst eingetragen |
 | 15.12.2026 | Oberfläche in Stufen anpassbar statt fester Optik. Shadow Root bleibt Standard, ist aber abschaltbar, weil eigene Komponenten sonst ohne ihr CSS dastehen |

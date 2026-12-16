@@ -5,6 +5,7 @@ import {
   ASPECT_RATIOS,
   CONTRACT_VERSION,
   CROP_RATIOS,
+  IDEA_KINDS,
   LOCALES,
   OWN_LOOK,
   PREVIEW_WIDTHS,
@@ -13,6 +14,9 @@ import {
   failJob,
   runningJobs,
   type ErrorCode,
+  type IdeaKind,
+  type IdeasRequest,
+  type IdeasResponse,
   type ImagesJob,
   type ImagesRequest,
   type Look,
@@ -61,6 +65,9 @@ const MAX_TEXT = 500;
 const JOB_TIMEOUT_MS = 5 * 60_000;
 const PARALLEL_IMAGES = 6;
 const SESSIONS_PER_PAGE = 50;
+/** Von den Varianten werden drei eingeplant, der Rest steht als Vorschlag darunter. */
+const IDEAS = { wishes: 4, variants: 6 } as const satisfies Record<IdeaKind, number>;
+const MAX_IDEA_LENGTH = 100;
 
 const id = z.uuid();
 const uploadSchema = z.object({
@@ -102,6 +109,8 @@ const imagesSchema = z
     (body) => body.task === "crop" || (ASPECT_RATIOS as readonly string[]).includes(body.aspectRatio),
     "Zusatzformate gibt es nur beim Zuschnitt",
   );
+
+const ideasSchema = z.object({ kind: z.enum(IDEA_KINDS), assetId: id, locale: z.enum(LOCALES) });
 
 /** Wovor das Produkt steht: eine Stimmung des Hosts oder der eigene Hintergrund des Nutzers. */
 type Setting = Pick<StudioResult["recipe"], "look" | "backgroundAssetId">;
@@ -169,6 +178,10 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   const wishesKey = (tenant: string, assetId: string) => `${tenant}/wishes/${assetId}`;
   /** Herkunft, Befund und Kulisse eines Bildes. Was daraus entsteht, übernimmt sie. */
   const metaKey = (tenant: string, assetId: string) => `${tenant}/meta/${assetId}`;
+
+  /** Zum selben Bild wird das Modell je Art und Sprache nur einmal nach Ideen gefragt. */
+  const ideasKey = (tenant: string, { assetId, kind, locale }: IdeasRequest) =>
+    `${tenant}/ideas/${assetId}-${kind}-${locale}`;
 
   async function loadAsset(tenant: string, assetId: string) {
     const asset = await storage.get(assetKey(tenant, assetId));
@@ -340,7 +353,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     update: (change: Partial<Variant>) => Promise<unknown>,
   ): Promise<StudioResult> {
     if (body.task === "crop") return createCrop(tenant, body, sources, update);
-    const { photo, base, setting } = sources;
+    const { photo, base, setting, meta } = sources;
     const attempt = async (rejected?: Review) => {
       await reserveBudget(tenant, model.costPerImageUsd);
       const image = await model.generate({
@@ -359,7 +372,9 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     };
 
     let best = await attempt();
-    if (best.review && problems(best.review) > 0) {
+    // Was schon am Ausgangsbild bemängelt wurde, findet die Kontrolle in allem wieder, was daraus entsteht. Dann
+    // kostete jede Variante doppelt. Der Nutzer kennt den Befund und entscheidet selbst, ob er ein weiteres Bild will
+    if (best.review && problems(best.review) > 0 && problems(meta?.review) === 0) {
       await update({ step: "correcting" });
       // Scheitert der zweite Versuch, ist das erste Bild mit Hinweis besser als gar keins
       const second = await attempt(best.review).catch((error: unknown) => {
@@ -406,6 +421,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     // Das Modell bekommt die Fläche als WebP, wie auch alle anderen Eingabebilder. Verlustfrei:
     // schon quality 92 verschiebt sattige Flächen stark, und der Übergang wird gegen das Original gemessen
     const canvasForModel = await sharp(canvas).webp({ lossless: true }).toBuffer();
+    const seamFailed = (candidate: { deviation: number }) => !(candidate.deviation <= TRANSITION_TOLERANCE);
     const attempt = async (rejected?: Review, seam?: boolean) => {
       await reserveBudget(tenant, model.costPerImageUsd);
       const image = await model.generate({
@@ -415,6 +431,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
         extend: { part: plan.part, seams: plan.seams },
       });
       const composed = await composeExtended(image, base, plan);
+      // Mit sichtbarer Naht wird das Bild ohnehin verworfen, die Kontrolle wäre umsonst bezahlt
+      if (seamFailed(composed)) return { ...composed, review: undefined };
       await update({ step: "checking" });
       const review = await reviewImage(sources, composed.image, body, {
         seams: plan.seams,
@@ -423,22 +441,26 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       return { ...composed, review: review && newInMargin(review, known) };
     };
 
-    const failed = (candidate: { deviation: number }) => !(candidate.deviation <= TRANSITION_TOLERANCE);
     const score = (candidate: { deviation: number; review?: Review }) =>
-      (failed(candidate) ? 10_000 : 0) + candidate.deviation + problems(candidate.review) * 100;
+      (seamFailed(candidate) ? 10_000 : 0) + candidate.deviation + problems(candidate.review) * 100;
 
     let best = await attempt();
-    if (failed(best) || problems(best.review) > 0) {
+    if (seamFailed(best) || problems(best.review) > 0) {
       await update({ step: "correcting" });
       // Scheitert der zweite Versuch, ist das erste Bild mit Hinweis besser als gar keins
-      const second = await attempt(best.review, failed(best)).catch((error: unknown) => {
+      const second = await attempt(best.review, seamFailed(best)).catch((error: unknown) => {
         codeOf(error);
         return null;
       });
       if (second && score(second) < score(best)) best = second;
     }
     // Passt der ergänzte Rand auch nach der Korrektur nicht zum Original, ist das Ergebnis unbrauchbar
-    if (failed(best)) throw new StudioError("internal", "Ergänzter Rand passt nicht zum Original");
+    if (seamFailed(best)) {
+      throw new StudioError("internal", "Ergänzter Rand passt nicht zum Original", {
+        // Mit Ursache landet der Fehler bei onError, sonst bliebe der bezahlte Fehlschlag unsichtbar
+        cause: new Error(`Farbabweichung ${best.deviation.toFixed(1)}, erlaubt sind ${TRANSITION_TOLERANCE}`),
+      });
+    }
 
     return storeResult(tenant, body, sources, {
       image: best.image,
@@ -501,6 +523,43 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       report(error);
       return undefined;
     }
+  }
+
+  // ------------------------------------------------------------------- Ideen
+
+  /** Fragen, die gerade laufen. Ein zweiter Tab oder ein Neuladen wartet auf dieselbe Antwort, statt neu zu fragen. */
+  const openIdeas = new Map<string, Promise<string[]>>();
+
+  async function suggestIdeas(tenant: string, request: Request): Promise<IdeasResponse> {
+    const body: IdeasRequest = await parse(request, ideasSchema);
+    if (!model.ideas) return { ideas: [] };
+    const key = ideasKey(tenant, body);
+    let open = openIdeas.get(key);
+    if (!open) {
+      open = findIdeas(tenant, key, body).finally(() => openIdeas.delete(key));
+      openIdeas.set(key, open);
+    }
+    return { ideas: await open };
+  }
+
+  async function findIdeas(tenant: string, key: string, { kind, assetId, locale }: IdeasRequest): Promise<string[]> {
+    const known = await readJson<string[]>(key);
+    if (known) return known;
+    const [asset, wishes] = await Promise.all([
+      loadAsset(tenant, assetId),
+      readJson<string[]>(wishesKey(tenant, assetId)),
+    ]);
+    await reserveBudget(tenant, model.costPerIdeasUsd ?? 0);
+    const image = await forModel(asset.bytes);
+    const answer = await model.ideas!({ kind, image, wishes: wishes ?? [], count: IDEAS[kind], locale });
+    const usable = answer
+      .map((idea) => idea.trim())
+      .map((idea) => idea.charAt(0).toUpperCase() + idea.slice(1))
+      .filter((idea) => idea && idea.length <= MAX_IDEA_LENGTH);
+    const ideas = [...new Set(usable)].slice(0, IDEAS[kind]);
+    // Auch „nichts Passendes“ ist eine Antwort. Sonst würde bei jedem Öffnen neu gefragt
+    await writeJson(key, ideas);
+    return ideas;
   }
 
   // --------------------------------------------------------------- Durchläufe
@@ -607,6 +666,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
         return new Response(null, { status: 204 });
       case "POST jobs":
         return json(await startImages(tenant, user.tenantId, request), 202);
+      case "POST ideas":
+        return json(await suggestIdeas(tenant, request));
       case "GET jobs/:id":
         return json(await loadJob(tenant, resourceId!));
       case "GET assets/:id": {

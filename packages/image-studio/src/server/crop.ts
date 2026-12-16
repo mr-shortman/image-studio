@@ -19,8 +19,12 @@ export const CROP_MIN_EDGE = 512;
 const MIN_ORIGINAL_SHARE = 0.3;
 /** Breite des weichen Übergangs vom Modellergebnis zum Original, in Canvas-Pixeln. */
 const TRANSITION_PX = 24;
+/** So breit ist der Streifen je Seite der Naht, in dem die Farben verglichen werden. */
+const SEAM_PX = 8;
+/** In so viele Abschnitte wird eine Naht dafür geteilt. */
+const SEAM_SEGMENTS = 16;
 /**
- * Erlaubte mittlere Farbabweichung im Randstreifen (0–255). Größer gilt der Ergänzungversuch als misslungen.
+ * Erlaubte Farbabweichung an der Naht (0–255). Größer gilt der Ergänzungversuch als misslungen.
  * Vorabtest vom 15.12.2026: passende Ränder 0,7 bis 4,6, der Rand einer anderen Stimmung ab 17,9.
  */
 export const TRANSITION_TOLERANCE = 12;
@@ -126,7 +130,7 @@ export async function buildCanvas(bytes: Uint8Array, plan: CropPlan): Promise<Bu
 
 /**
  * Weg B, Schritt 3: Die Antwort kommt auf die Zielgröße, darüber der originale Bildteil mit weichem
- * Übergang von etwa 24 px nach innen. `deviation` ist die mittlere Farbabweichung im Randstreifen;
+ * Übergang von etwa 24 px nach innen. `deviation` ist die Farbabweichung an der Naht;
  * über TRANSITION_TOLERANCE passt die Antwort nicht zum Original und der Versuch ist misslungen.
  */
 export async function composeExtended(
@@ -186,60 +190,59 @@ function transitionMask(plan: CropPlan): Uint8Array {
 }
 
 /**
- * Mittlere Farbabweichung im Randstreifen: die Durchschnittsfarbe des Originals direkt an der Naht
- * im Vergleich mit der Durchschnittsfarbe der Antwort direkt daneben (im ergänzten Bereich).
+ * Farbabweichung an der Naht: das Original direkt innen gegen die Antwort direkt außen.
+ * Gemessen wird in Abschnitten entlang der Naht, es gilt deren Median und davon die schlechteste Seite.
+ * Ein Durchschnitt über die ganze Naht schlägt falsch an, wenn ein angeschnittenes Produkt kurz dahinter
+ * endet. Ein falscher Rand weicht dagegen in fast allen Abschnitten ab.
  */
 function seamDeviation(plan: CropPlan, answer: { data: Uint8Array }, original: { data: Uint8Array }): number {
-  const { canvas, part } = plan;
-  const t = Math.max(1, Math.min(TRANSITION_PX, Math.floor(Math.min(part.width, part.height) / 2)));
-  const mean = (data: Uint8Array, width: number, x0: number, y0: number, w: number, h: number) => {
-    let r = 0;
-    let g = 0;
-    let b = 0;
-    for (let y = y0; y < y0 + h; y++) {
-      for (let x = x0; x < x0 + w; x++) {
-        const i = (y * width + x) * 3;
-        r += data[i]!;
-        g += data[i + 1]!;
-        b += data[i + 2]!;
-      }
-    }
-    const n = w * h;
-    return { r: r / n, g: g / n, b: b / n };
-  };
-  let worst = 0;
-  const compare = (a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }) => {
-    worst = Math.max(worst, (Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b)) / 3);
-  };
+  const { canvas, part, seams } = plan;
+  const inside = (x: number, y: number, w: number, h: number) => meanColor(original.data, part.width, x, y, w, h);
+  const outside = (x: number, y: number, w: number, h: number) =>
+    meanColor(answer.data, canvas.width, part.x + x, part.y + y, w, h);
+  const right = canvas.width - part.x - part.width;
+  const bottom = canvas.height - part.y - part.height;
 
-  // Originalstreifen aus dem Bildteil, Antwortstreifen aus der Fläche direkt daneben
-  if (plan.seams.left) {
-    const w = Math.min(t, part.x);
-    compare(
-      mean(original.data, part.width, 0, 0, w, part.height),
-      mean(answer.data, canvas.width, part.x - w, part.y, w, part.height),
-    );
+  const vertical = (gap: number, insideX: (w: number) => number, outsideX: (w: number) => number) => {
+    const w = Math.min(SEAM_PX, gap, part.width);
+    return medianOfSegments(part.height, (y, h) => distance(inside(insideX(w), y, w, h), outside(outsideX(w), y, w, h)));
+  };
+  const horizontal = (gap: number, insideY: (h: number) => number, outsideY: (h: number) => number) => {
+    const h = Math.min(SEAM_PX, gap, part.height);
+    return medianOfSegments(part.width, (x, w) => distance(inside(x, insideY(h), w, h), outside(x, outsideY(h), w, h)));
+  };
+  return Math.max(
+    0,
+    seams.left ? vertical(part.x, () => 0, (w) => -w) : 0,
+    seams.right ? vertical(right, (w) => part.width - w, () => part.width) : 0,
+    seams.top ? horizontal(part.y, () => 0, (h) => -h) : 0,
+    seams.bottom ? horizontal(bottom, (h) => part.height - h, () => part.height) : 0,
+  );
+}
+
+type Color = [number, number, number];
+
+const distance = (a: Color, b: Color) =>
+  (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2])) / 3;
+
+function meanColor(data: Uint8Array, rowWidth: number, left: number, top: number, w: number, h: number): Color {
+  const sum: Color = [0, 0, 0];
+  for (let y = top; y < top + h; y++) {
+    for (let x = left; x < left + w; x++) {
+      const i = (y * rowWidth + x) * 3;
+      sum[0] += data[i]!;
+      sum[1] += data[i + 1]!;
+      sum[2] += data[i + 2]!;
+    }
   }
-  if (plan.seams.right) {
-    const w = Math.min(t, canvas.width - (part.x + part.width));
-    compare(
-      mean(original.data, part.width, part.width - w, 0, w, part.height),
-      mean(answer.data, canvas.width, part.x + part.width, part.y, w, part.height),
-    );
-  }
-  if (plan.seams.top) {
-    const h = Math.min(t, part.y);
-    compare(
-      mean(original.data, part.width, 0, 0, part.width, h),
-      mean(answer.data, canvas.width, part.x, part.y - h, part.width, h),
-    );
-  }
-  if (plan.seams.bottom) {
-    const h = Math.min(t, canvas.height - (part.y + part.height));
-    compare(
-      mean(original.data, part.width, 0, part.height - h, part.width, h),
-      mean(answer.data, canvas.width, part.x, part.y + part.height, part.width, h),
-    );
-  }
-  return worst;
+  const n = w * h;
+  return [sum[0] / n, sum[1] / n, sum[2] / n];
+}
+
+/** Teilt die Naht in gleich lange Abschnitte und liefert den Median ihrer Werte. */
+function medianOfSegments(length: number, measure: (start: number, size: number) => number): number {
+  const count = Math.min(SEAM_SEGMENTS, length);
+  const edge = (index: number) => Math.round((index * length) / count);
+  const values = Array.from({ length: count }, (_, i) => measure(edge(i), edge(i + 1) - edge(i))).sort((a, b) => a - b);
+  return values[Math.floor(count / 2)]!;
 }

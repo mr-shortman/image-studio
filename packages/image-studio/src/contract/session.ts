@@ -38,6 +38,8 @@ export type SessionState = {
   /** Das Bild, zu dem die Varianten gehören. */
   approvedId?: string;
   shots: Shot[];
+  /** Das Bild ist freigegeben, die Ideen für seine Varianten stehen aber noch aus. */
+  awaitingIdeas?: boolean;
   selected: string[];
   /** Der Nutzer hat Bilder übernommen und seitdem keine neuen erstellt. */
   takenOver?: boolean;

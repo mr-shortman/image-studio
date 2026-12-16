@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ratioOf, type ImagesJob, type Review, type StudioResult, type UploadTicket } from "../src/contract/index.js";
 import {
   cropTargetFor,
@@ -339,17 +339,33 @@ describe("Zuschnitt mit Ergänzung (Weg B)", () => {
 
   it("gilt der Rand als misslungen, wenn er nicht zum Original passt, und korrigiert einmal", async () => {
     const { model, generated } = fakeModel();
-    const studio = setup({ model });
+    const errors: unknown[] = [];
+    const studio = setup({ model, onError: (error) => errors.push(error) });
     const baseAssetId = await upload(studio, await picture("red", 1024, 1024));
     const job = await run(studio, cropBody(baseAssetId, "16:9", wholeFrame(1024, 1024, "16:9")));
     expect(job.variants[0]!.status).toBe("failed");
     expect(job.variants[0]!.error).toBe("internal");
+    // Der Betreiber erfährt den Grund
+    expect(errors).toHaveLength(1);
+    expect(String((errors[0] as Error).cause)).toContain("Farbabweichung");
     // Ein Versuch plus eine Korrektur, danach ist Schluss
     expect(generated).toHaveLength(2);
     expect(generated[1]!.extend?.seams).toEqual({ left: true, top: false, right: true, bottom: false });
     expect(generated[1]!.prompt).toContain("visible edge");
     // Das Ausgangsbild bleibt unberührt
     expect((await call(studio, "GET", `/assets/${baseAssetId}`)).status).toBe(200);
+  });
+
+  it("bezahlt keine Kontrolle für einen Rand, der ohnehin verworfen wird", async () => {
+    const { model, generated } = fakeModel();
+    const review = vi.fn(model.review!);
+    const studio = setup({ model: { ...model, review } });
+    const baseAssetId = await upload(studio, await picture("red", 1024, 1024));
+    const body = cropBody(baseAssetId, "16:9", wholeFrame(1024, 1024, "16:9"));
+    const job = await run(studio, { ...body, photoAssetId: baseAssetId });
+    expect(job.variants[0]!.status).toBe("failed");
+    expect(generated).toHaveLength(2);
+    expect(review).not.toHaveBeenCalled();
   });
 
   it("lässt einen Fehlschlag die Auswahl unberührt und ist wiederholbar", async () => {
@@ -507,6 +523,21 @@ describe("Plan und Naht", () => {
     expect(plan.seams).toEqual({ left: false, top: false, right: false, bottom: true });
     const { deviation } = await composeExtended(await picture("blue", 900, 1600), source, plan);
     expect(deviation).toBeGreaterThan(TRANSITION_TOLERANCE);
+  });
+
+  it("verwirft keinen guten Rand, wenn ein angeschnittenes Produkt kurz hinter der Naht endet", async () => {
+    // Dunkles Produkt auf heller Fläche, oben angeschnitten. Es endet 12 px über dem Ausschnitt
+    const scene = async (background: string) =>
+      sharp({ create: { width: 1024, height: 1820, channels: 3, background } })
+        .composite([{ input: await picture("#202024", 700, 600), left: 324, top: 398 - 12 }])
+        .png()
+        .toBuffer();
+    const good = await scene("#e6e6e0");
+    const source = await sharp(good).extract({ left: 0, top: 398, width: 1024, height: 1024 }).png().toBuffer();
+    const plan = await planCrop(source, wholeFrame(1024, 1024, "9:16"), "9:16");
+    expect((await composeExtended(good, source, plan)).deviation).toBeLessThan(2);
+    // Stimmt nur das Produkt, aber nicht die Umgebung, bleibt der Versuch misslungen
+    expect((await composeExtended(await scene("#b0a080"), source, plan)).deviation).toBeGreaterThan(TRANSITION_TOLERANCE);
   });
 });
 

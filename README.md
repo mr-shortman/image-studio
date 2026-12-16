@@ -67,8 +67,8 @@ export const PUT = studio.fetch;
 
 ### Seitenleiste und Datenbank
 
-Jeder Durchlauf des Wizards steht in der Seitenleiste und lässt sich fortsetzen oder archivieren. Was gerade entsteht, liegt unten eingeklappt
-unter „In Arbeit“ und kommt fertig wieder nach oben. Mit `product.id` zeigt sie nur Durchläufe dieses Produkts. `sidebar={false}` blendet sie aus.
+Jeder Durchlauf des Wizards steht in der Seitenleiste und lässt sich fortsetzen oder archivieren. Was gerade entsteht, liegt unten
+unter „In Arbeit“ (eingeklappt sind die neuesten zwei zu sehen) und kommt fertig wieder nach oben. Mit `product.id` zeigt sie nur Durchläufe dieses Produkts. `sidebar={false}` blendet sie aus.
 
 | `database` | Wo die Durchläufe liegen |
 |---|---|
@@ -111,6 +111,8 @@ Von wenig nach viel. Alles lässt sich kombinieren, und `pnpm dev` zeigt jede St
 - Ohne `colorScheme` folgen Hell und Dunkel dem `color-scheme` der App. Schaltet sie nur eine Klasse um, `colorScheme` mitgeben.
 - Alle Texte stehen in [strings.ts](packages/image-studio/src/react/strings.ts). `locale` bleibt `"de"` oder `"en"` und bestimmt auch die Sprache der Bildkontrolle.
 - Ohne `variants` wird das Bild aus Schritt 2 direkt übernommen.
+- Vorschläge für den besonderen Wunsch und für Varianten macht ein kleines Modell passend zum Bild (`ideasModel` in `gemini()`). Wer
+  `text.wishIdeas` oder `text.variantIdeas` angibt, bekommt genau diese, und das Modell wird nicht gefragt. `wishIdeas: []` schaltet sie ab.
 - Hinweise während der Wartezeit stehen in `text.waitingTips`, die angekündigte Dauer in `text.creatingLead`. Den Bereich ersetzt `components.Waiting`.
 - Das Studio füllt eine vorgegebene Höhe aus, z. B. `style={{ height: "100%" }}`. Passt ein Schritt nicht hinein, scrollt nur sein Inhalt,
   die Hauptaktion bleibt stehen. Die Mindesthöhe regelt `theme.minHeight`, die größte Höhe der Bilder `theme.stageHeight`.

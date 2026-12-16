@@ -247,11 +247,14 @@ ${c("refine-row")}:where(:has(> ${c("input")}:focus-visible)) { outline: 2px sol
 ${c("suggestions")} { display: flex; flex-wrap: wrap; justify-content: center; gap: ${s(2)}; }
 /* Schmaler als das Raster, sonst bleibt eine einzelne Idee in der zweiten Zeile übrig */
 :where(${c("body")}) > ${c("suggestions")} { max-width: 720px; }
-:where(${c("refine")}) ${c("suggestions")} { justify-content: flex-start; }
+:where(${c("refine")}, ${c("field")}) ${c("suggestions")} { justify-content: flex-start; }
+:where(${c("field")}) > ${c("suggestions")} { margin-top: ${s(2.5)}; }
 ${c("suggestion")} { min-height: calc(var(--_control-height) - 8px); padding: ${s(1.25)} ${s(3.5)}; border: var(--_line); border-radius: var(--_radius-control); font-size: var(--_font-small); color: var(--_muted); transition: color .15s, border-color .15s, opacity .15s, scale .18s var(--_ease); }
 ${c("suggestion")}${press} { scale: .96; }
 ${c("suggestion")}${hover} { color: var(--_text); border-color: var(--_muted); }
 ${c("suggestion")}:where(:disabled) { opacity: .5; }
+/* Hier erscheint gleich ein Vorschlag */
+${c("suggestion-pending")} { width: 40%; border-color: transparent; background: var(--_border); animation: is-breathe 1.1s ease-in-out infinite alternate; }
 
 /* Die Wurzel hält die Fläche der Kacheln in jedem Format etwa gleich, sonst bräuchten Hochformate viel mehr Höhe */
 ${c("grid")} { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(150px, 16.5cqi) * sqrt(var(--_ratio))), 1fr)); gap: ${s(5)} ${s(3.5)}; width: 100%; max-width: 1080px; }
@@ -293,6 +296,9 @@ ${c("tile-corners")} { position: absolute; top: 6px; right: 6px; display: flex; 
 :where(${c("tile-planned")}) ${c("textarea")} { max-height: 100%; padding: ${s(3)} ${s(4.5)}; border: 0; background: none; outline: none; text-align: center; font-size: var(--_font-size); field-sizing: content; }
 :where(${c("tile-planned")}) ${c("tile-corner")} { background: none; box-shadow: none; color: var(--_muted); }
 :where(${c("tile-planned")}) ${c("tile-corner")}:where(:hover) { color: var(--_text); }
+/* Hier erscheint gleich eine Idee */
+:where(${c("tile-idea")}) ${c("tile-frame")} { cursor: progress; }
+${c("tile-idea-line")} { width: 62%; height: 1em; border-radius: var(--_radius-small); background: var(--_border); animation: is-breathe 1.1s ease-in-out infinite alternate; }
 :where(${c("tile-add")}) ${c("tile-frame")} { gap: ${s(1.5)}; align-content: center; color: var(--_muted); }
 :where(${c("tile-add")}:hover:not(:disabled)) ${c("tile-frame")} { color: var(--_text); border-color: var(--_muted); }
 ${c("tile-add")}:where(:disabled) { opacity: .4; }

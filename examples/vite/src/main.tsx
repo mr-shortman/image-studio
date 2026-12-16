@@ -20,22 +20,33 @@ function App() {
   const active = new URLSearchParams(location.search).get("ui") ?? "standard";
   const { Studio } = EXAMPLES[active] ?? EXAMPLES.standard!;
   return (
-    <main>
-      <header>
-        <h1>Produktbilder</h1>
-        <nav>
-          {Object.entries(EXAMPLES).map(([id, { label }]) => (
-            <a key={id} href={`?ui=${id}`} aria-current={id === active ? "page" : undefined}>
-              {label}
-            </a>
-          ))}
-        </nav>
-      </header>
-      <div className="editor">
+    <>
+      <main className="editor">
         {/* Hier speichert eine echte App die Bilder am Produkt */}
         <Studio onSelect={(results) => console.info("Übernommen:", results)} />
-      </div>
-    </main>
+      </main>
+      <DemoMenu active={active} />
+    </>
+  );
+}
+
+/** Wechselt zwischen den Beispielen. Schwebt über dem Editor und gehört nicht zum Studio. */
+function DemoMenu({ active }: { active: string }) {
+  return (
+    <>
+      <button type="button" className="demo-trigger" popoverTarget="demo-menu" aria-label="Beispiel wechseln">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m12 4 8 4-8 4-8-4zM4 12l8 4 8-4M4 16l8 4 8-4" />
+        </svg>
+      </button>
+      <nav id="demo-menu" className="demo-menu" popover="auto" aria-label="Beispiele">
+        {Object.entries(EXAMPLES).map(([id, { label }]) => (
+          <a key={id} href={`?ui=${id}`} aria-current={id === active ? "page" : undefined}>
+            {label}
+          </a>
+        ))}
+      </nav>
+    </>
   );
 }
 

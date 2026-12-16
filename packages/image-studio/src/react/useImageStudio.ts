@@ -87,6 +87,12 @@ export type Studio = {
   backgroundUpload: { previewUrl: string; progress: number } | null;
   chooseBackground: (file: File) => Promise<void>;
   update: (change: Partial<Pick<SessionState, "lookId" | "aspectRatio" | "text" | "withoutPhoto">>) => void;
+  /** Vorschläge für den besonderen Wunsch, passend zum Foto. Leer, solange sie noch kommen oder es keine gibt. */
+  wishIdeas: string[];
+  /** Das Foto lädt noch hoch oder wird gerade angesehen, Vorschläge folgen. */
+  findingWishes: boolean;
+  /** Übernimmt einen Vorschlag zusätzlich zu dem, was schon im Wunsch steht. */
+  addWish: (idea: string) => void;
   /** Geht auch, während Foto oder Hintergrund noch hochladen. */
   propose: () => Promise<boolean>;
 
@@ -104,6 +110,10 @@ export type Studio = {
   /** Schritt 3: das freigegebene Bild, geplante und entstandene Varianten stehen in state.shots. */
   approved: StudioResult | undefined;
   maxVariants: number;
+  /** Ideen für Varianten, passend zum Bild. Leer, solange sie noch kommen. */
+  ideas: string[];
+  /** So viele Varianten werden gleich noch eingeplant, sobald die Ideen da sind. */
+  pendingIdeas: number;
   addShot: (text: string) => string;
   editShot: (id: string, text: string) => void;
   removeShot: (id: string) => void;
@@ -133,6 +143,12 @@ export type Studio = {
   cost: (images: number) => string | undefined;
 };
 
+const withWish = (text: string, idea: string) => {
+  const before = text.trim();
+  if (!before) return idea;
+  return /[.,;:!?]$/.test(before) ? `${before} ${idea}` : `${before}, ${idea}`;
+};
+
 /** Das ganze Studio ohne Oberfläche, für Apps, die alles selbst zeichnen. */
 export function useImageStudio(options: StudioOptions): Studio {
   const { locale = "de", sidebar = true } = options;
@@ -159,7 +175,11 @@ export function useImageStudio(options: StudioOptions): Studio {
     defaultLook: options.defaultLook,
     ownBackground: features.ownBackground,
     aspectRatios,
-    ideas: text.variantIdeas,
+    fixedIdeas: text.variantIdeas,
+    // Wer eigene Ideen vorgibt, will genau diese
+    matchIdeas: features.variants && options.text?.variantIdeas === undefined,
+    fixedWishes: text.wishIdeas,
+    matchWishes: features.wish && options.text?.wishIdeas === undefined,
     fail,
     onSelect: options.onSelect,
   });
@@ -205,6 +225,12 @@ export function useImageStudio(options: StudioOptions): Studio {
       patch({ step });
     },
     update: patch,
+    // Was schon im Wunsch steht oder nicht mehr hineinpasst, wird nicht angeboten
+    wishIdeas: wizard.wishIdeas.filter(
+      (idea) =>
+        !state.text.includes(idea) && withWish(state.text, idea).length <= (config?.limits.maxTextLength ?? Infinity),
+    ),
+    addWish: (idea) => patch({ text: withWish(state.text, idea) }),
     showVersion: (currentId) => patch({ currentId }),
     describeReview: ({ added, missing }) =>
       [

@@ -3,17 +3,25 @@
 
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; background: light-dark(#ededea, #101010); --app-accent: #3457d5; }
 body { margin: 0; }
-/* Der Editor ist in jedem Schritt gleich groß und passt ganz ins Fenster. Was nicht hineinpasst, scrollt in ihm */
-main { --editor-height: clamp(560px, 100dvh - 84px, 820px); box-sizing: border-box; max-width: 1312px; margin: 0 auto; padding: 0 16px 16px; }
-main > header { display: flex; align-items: center; justify-content: space-between; gap: 4px 24px; min-height: 68px; }
-h1 { margin: 0; font-size: 20px; }
-main > header nav { display: flex; gap: 16px; min-width: 0; overflow-x: auto; scrollbar-width: none; font-size: 14px; white-space: nowrap; }
-main > header nav a { color: inherit; }
-main > header nav a[aria-current] { font-weight: 600; text-decoration: none; }
+/* Der Editor füllt das Fenster, randlos und in jedem Schritt gleich groß. Was nicht hineinpasst, scrollt in ihm */
 .editor, .hostile { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
-.editor { height: var(--editor-height); --is-min-height: 0px; }
+.editor { --editor-height: max(560px, 100dvh); height: var(--editor-height); --is-min-height: 0px; --is-radius-frame: 0px; }
+.editor ::part(root) { border: 0; }
 /* Neben dem Bild ist Platz für alles andere: So viel Höhe lassen Schritte, Überschrift und Hauptaktion ihm übrig */
 @media (min-width: 900px) { .editor { --is-stage-height: calc(var(--editor-height) - 276px); } }
+
+/* Menü der Demo. Oben rechts ist in jedem Schritt frei, unten liegen Archiv und Hauptaktion */
+.demo-trigger, .demo-menu { position: fixed; border: 1px solid rgb(255 255 255 / .18); background: #111; color: #fff; box-shadow: 0 4px 16px rgb(0 0 0 / .25); }
+.demo-trigger { top: 12px; right: 12px; z-index: 10; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border-radius: 50%; cursor: pointer; transition: scale .15s; }
+.demo-trigger:hover { scale: 1.08; }
+.demo-trigger:active { scale: .94; }
+.demo-trigger svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.demo-menu { inset: 60px 12px auto auto; min-width: 220px; box-sizing: border-box; margin: 0; padding: 6px; border-radius: 12px; font-size: 14px; }
+.demo-menu a { display: block; padding: 10px 12px; border-radius: 7px; color: rgb(255 255 255 / .75); text-decoration: none; }
+.demo-menu a:hover { background: rgb(255 255 255 / .1); color: #fff; }
+.demo-menu a[aria-current] { color: #fff; font-weight: 600; }
+.demo-menu a[aria-current]::after { content: "✓"; float: right; }
+:is(.demo-trigger, .demo-menu a):focus-visible { outline: 2px solid #6ea8ff; outline-offset: 2px; }
 
 /* Absichtlich störend: Nichts davon darf im abgeschotteten Studio ankommen. */
 .hostile button { background: hotpink !important; text-transform: uppercase; border-radius: 0 !important; }
@@ -24,7 +32,7 @@ main > header nav a[aria-current] { font-weight: 600; text-decoration: none; }
 
 /* Beispiel "Komponenten der App" */
 @layer app {
-  .app-card { border: 0; box-shadow: 0 8px 30px rgb(0 0 0 / .12); }
+  .app-card { border: 0; }
   .app-title { font-size: 22px; color: var(--app-accent); }
   .app-progress { margin: 0; padding: 16px 20px 0; }
   .app-field { display: grid; gap: 8px; font-weight: 600; }
@@ -36,7 +44,7 @@ main > header nav a[aria-current] { font-weight: 600; text-decoration: none; }
 }
 
 /* Beispiel "Eigene Oberfläche" */
-.chat { display: grid; align-content: start; justify-items: start; gap: 16px; overflow-y: auto; }
+.chat { display: grid; align-content: start; justify-items: start; gap: 16px; box-sizing: border-box; width: 100%; padding: 64px max(16px, 50% - 360px) 24px; overflow-y: auto; }
 .chat img { width: 240px; border-radius: 16px; }
 .chat img:first-of-type { justify-self: end; }
 .chat form { display: flex; gap: 8px; width: 100%; }

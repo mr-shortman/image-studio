@@ -30,7 +30,7 @@ const de = {
   // Schritt 1
   photoTitle: "Welches Produkt möchtest du zeigen?",
   photoLead: "Ein Handyfoto reicht. Hintergrund und Licht machen wir neu.",
-  drop: "Foto hierher ziehen",
+  drop: "Foto hierher ziehen oder einfügen",
   choosePhoto: "Foto auswählen",
   withoutPhoto: "Ohne Foto, nur mit Beschreibung",
   withPhoto: "Lieber mit Foto",
@@ -53,6 +53,8 @@ const de = {
   looks: {} as Record<string, string>,
   optional: "optional",
   wishPlaceholder: "z. B. Schleife gut lesbar",
+  /** Normalerweise schlägt der Server Wünsche vor, die zum Foto passen. Gibt der Host eigene an, gelten immer diese. */
+  wishIdeas: [] as string[],
   createProposal: "Vorschlag erstellen",
 
   // Schritt 2
@@ -92,10 +94,12 @@ const de = {
   // Schritt 3
   planTitle: "Welche Varianten brauchst du?",
   planLead: "Passe die Ideen an oder beschreibe eigene.",
+  findingIdeas: "Wir suchen passende Ideen zu deinem Bild.",
   variantsProgress: (done: number, total: number) => `${done} von ${total} Bildern fertig`,
   pickTitle: "Welche Bilder möchtest du übernehmen?",
   pickLead: "Tippe auf ein Bild, um es auszuwählen.",
-  variantIdeas: ["Nahaufnahme der Blüten", "Auf einem dunklen Holztisch", "Mit viel freiem Platz", "Schräg von der Seite", "Im warmen Abendlicht"],
+  /** Normalerweise schlägt der Server Ideen vor, die zum Bild passen. Diese gelten, wenn er es nicht kann, und immer, wenn der Host eigene angibt. */
+  variantIdeas: ["Nahaufnahme der Blüten", "Schräg von der Seite", "Viel freier Platz links daneben", "Direkt von oben", "Eng angeschnitten bis zum Rand"],
   variantPlaceholder: "Beschreibe das Bild",
   anyVariant: "Überrasch mich",
   addVariant: "Eigene Variante",
@@ -191,7 +195,7 @@ const en: Strings = {
   },
   photoTitle: "Which product would you like to show?",
   photoLead: "A phone photo is enough. We redo background and light.",
-  drop: "Drop a photo here",
+  drop: "Drop or paste a photo here",
   choosePhoto: "Choose photo",
   withoutPhoto: "Without a photo, description only",
   withPhoto: "Use a photo instead",
@@ -212,6 +216,7 @@ const en: Strings = {
   wish: "Special request",
   optional: "optional",
   wishPlaceholder: "e.g. ribbon clearly readable",
+  wishIdeas: [],
   createProposal: "Create proposal",
   creatingTitle: "Your proposal is on its way",
   changingTitle: "Your change is on its way",
@@ -246,10 +251,11 @@ const en: Strings = {
   fixMissing: (items) => `Restore the following as in the original photo: ${items}.`,
   planTitle: "Which variants do you need?",
   planLead: "Adjust the ideas or describe your own.",
+  findingIdeas: "We are looking for ideas that suit your image.",
   variantsProgress: (done, total) => `${done} of ${total} images ready`,
   pickTitle: "Which images would you like to use?",
   pickLead: "Tap an image to select it.",
-  variantIdeas: ["Close-up of the flowers", "On a dark wooden table", "With plenty of space", "From the side at an angle", "In warm evening light"],
+  variantIdeas: ["Close-up of the flowers", "From the side at an angle", "Plenty of free space on the left", "Straight from above", "Cropped tightly to the edge"],
   variantPlaceholder: "Describe the image",
   anyVariant: "Surprise me",
   addVariant: "Your own variant",

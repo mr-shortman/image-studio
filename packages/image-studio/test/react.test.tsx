@@ -9,7 +9,7 @@ import { mergeText, strings } from "../src/react/strings.js";
 import { themeVariables } from "../src/react/theme.js";
 
 const config: StudioConfig = {
-  contractVersion: 5,
+  contractVersion: 6,
   looks: [
     { id: "warm", version: 1, label: { de: "Warm", en: "Warm" } },
     { id: "hell", version: 1, label: { de: "Hell", en: "Bright" } },
@@ -189,6 +189,40 @@ test("Die mitgelieferte Seitenleiste lässt sich gestalten und abschalten", asyn
   expect(view.studio.querySelector("[part~=stage]")).not.toBeNull();
 });
 
+test("In Arbeit zeigt eingeklappt bis zu zwei Durchläufe, ausgeklappt alle", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string) => (String(url).includes("/jobs") ? new Promise<Response>(() => {}) : Promise.resolve(Response.json(config)))),
+  );
+  const start = (count: number) => {
+    for (let n = 1; n <= count; n++) {
+      const version = { id: "v1", text: "", jobId: `j${n}`, index: 0, variant: { status: "running" } } as const;
+      saveSession({ versions: [version] }, `${n}${ID.slice(1)}`);
+    }
+  };
+  const find = (studio: ShadowRoot | Element) => ({
+    cards: () => studio.querySelectorAll("[part~=run-footer] [part~=run]").length,
+    toggle: (label: string) =>
+      [...studio.querySelectorAll<HTMLButtonElement>("button[part~=run-section-title]")].find((b) => b.textContent!.startsWith(label)),
+  });
+  start(3);
+  const { cards, toggle } = find((await render(<ImageStudio {...props} />)).studio);
+  expect(cards()).toBe(2);
+  await act(async () => toggle("In Arbeit")!.click());
+  expect([cards(), toggle("In Arbeit")!.getAttribute("aria-expanded")]).toEqual([3, "true"]);
+  // Das Archiv klappt In Arbeit wieder ein, die beiden Karten bleiben
+  await act(async () => toggle("Archiv")!.click());
+  expect(cards()).toBe(2);
+
+  // Ist schon alles zu sehen, gibt es nichts auszuklappen
+  await act(async () => root.render(null));
+  localStorage.clear();
+  start(2);
+  const few = find((await render(<ImageStudio {...props} />)).studio);
+  expect(few.cards()).toBe(2);
+  expect(few.toggle("In Arbeit")).toBeUndefined();
+});
+
 test("Zuschneiden startet einen Auftrag im offenen Durchlauf und zeigt ihn als eigene Kachel", async () => {
   const large = { ...result, width: 1024, height: 1024 };
   const version = { id: "v1", text: "", jobId: "j", index: 0, variant: { status: "done", result: large } } as const;
@@ -302,6 +336,122 @@ test("Geplante Varianten gelten nach einer Ablehnung wieder als geplant", async 
   expect(seen.studio.state.shots).toEqual(shots);
 });
 
+/** Beantwortet POST /ideas erst auf Zuruf. */
+const holdIdeas = () => {
+  const bodies: unknown[] = [];
+  let answer!: (response: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (!String(url).endsWith("/ideas")) return Response.json(config);
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Promise<Response>((resolve) => (answer = resolve));
+    }),
+  );
+  return { bodies, answer: (body: unknown, status = 200) => act(async () => answer(Response.json(body, { status }))) };
+};
+const MATCHING = ["Nah an die Rosen", "Von rechts", "Platz links", "Von oben"];
+
+test("Passende Ideen laden schon beim Vorschlag und sind beim Weitergehen eingeplant", async () => {
+  saveSession({});
+  const ideas = holdIdeas();
+  const seen = await renderHook();
+  expect(ideas.bodies).toEqual([{ kind: "variants", assetId: "bild", locale: "de" }]);
+  await ideas.answer({ ideas: MATCHING });
+  await act(async () => seen.studio.approve());
+  expect(seen.studio.state.shots.map(({ text }) => text)).toEqual(MATCHING.slice(0, 3));
+  expect([seen.studio.pendingIdeas, seen.studio.ideas]).toEqual([0, MATCHING]);
+
+  // Wer alle entfernt, bekommt sie beim nächsten Mal nicht wieder hingestellt
+  for (const { id } of seen.studio.state.shots) await act(async () => seen.studio.removeShot(id));
+  await act(async () => seen.studio.goTo(2));
+  await act(async () => seen.studio.approve());
+  expect(seen.studio.state.shots).toEqual([]);
+  expect(ideas.bodies).toHaveLength(1);
+});
+
+test("Wer schneller ist als die Ideen, sieht Platzhalter, Eigenes bleibt erhalten", async () => {
+  saveSession({});
+  const ideas = holdIdeas();
+  let seen!: Studio;
+  const Probe = () => {
+    seen = useStudio();
+    return null;
+  };
+  const { studio } = await render(<ImageStudio {...props} components={{ Stepper: Probe }} />);
+  await act(async () => seen.approve());
+  expect(studio.querySelectorAll("[part~=tile-idea]")).toHaveLength(3);
+  expect(studio.querySelector("[part~=heading-lead]")?.textContent).toBe(strings.de.findingIdeas);
+  expect(studio.querySelector<HTMLButtonElement>("[part~=button-primary]")!.disabled).toBe(true);
+  await act(async () => void seen.addShot("Meine Idee"));
+  await ideas.answer({ ideas: MATCHING });
+  expect(studio.querySelectorAll("[part~=tile-idea]")).toHaveLength(0);
+  expect(seen.state.shots.map(({ text }) => text)).toEqual(["Meine Idee", ...MATCHING.slice(0, 3)]);
+  expect([...studio.querySelectorAll("[part~=suggestion]")].map((item) => item.textContent)).toEqual(["+ Von oben"]);
+});
+
+test("Nach dem Neuladen kommen ausstehende Ideen nach, bei einem Ausfall die festen", async () => {
+  saveSession({ step: 3, approvedId: "v1", awaitingIdeas: true });
+  const ideas = holdIdeas();
+  const seen = await renderHook();
+  expect(seen.studio.pendingIdeas).toBe(3);
+  await ideas.answer({ error: "busy" }, 503);
+  expect(seen.studio.state.shots.map(({ text }) => text)).toEqual(strings.de.variantIdeas.slice(0, 3));
+  expect(seen.studio.error).toBeNull();
+});
+
+test("Eigene Ideen des Hosts gelten ohne Nachfrage beim Server", async () => {
+  saveSession({});
+  const ideas = holdIdeas();
+  let studio!: Studio;
+  const text = { variantIdeas: ["Im Schaufenster"] };
+  const Probe = () => {
+    studio = useImageStudio({ ...props, text });
+    return null;
+  };
+  await act(async () => root.render(<Probe />));
+  await act(async () => studio.approve());
+  expect(studio.state.shots.map((shot) => shot.text)).toEqual(["Im Schaufenster"]);
+  expect(ideas.bodies).toEqual([]);
+});
+
+test("Zum Foto kommen Vorschläge für den besonderen Wunsch, jeder ergänzt das Feld", async () => {
+  saveSession({ step: 1, versions: [] });
+  const ideas = holdIdeas();
+  const { studio } = await render(<ImageStudio {...props} />);
+  const wish = () => studio.querySelector("textarea")!.value;
+  const offered = () => [...studio.querySelectorAll<HTMLButtonElement>("button[part~=suggestion]")];
+  expect(ideas.bodies).toEqual([{ kind: "wishes", assetId: "foto", locale: "de" }]);
+  expect(studio.querySelectorAll("[part~=suggestion-pending]")).toHaveLength(2);
+
+  await ideas.answer({ ideas: ["Etikett weglassen", "Kerzen brennen"] });
+  expect(studio.querySelectorAll("[part~=suggestion-pending]")).toHaveLength(0);
+  expect(wish()).toBe("");
+  await act(async () => offered()[0]!.click());
+  expect([wish(), offered().map((item) => item.textContent)]).toEqual(["Etikett weglassen", ["+ Kerzen brennen"]]);
+  await act(async () => offered()[0]!.click());
+  expect([wish(), offered()]).toEqual(["Etikett weglassen, Kerzen brennen", []]);
+});
+
+test("Ohne Vorschläge vom Server bleibt das Wunschfeld leer und ohne Meldung", async () => {
+  saveSession({ step: 1, versions: [] });
+  const ideas = holdIdeas();
+  const { studio } = await render(<ImageStudio {...props} />);
+  await ideas.answer({ error: "budget-exceeded" }, 429);
+  expect(studio.querySelector("[part~=suggestions]")).toBeNull();
+  expect(studio.querySelector("[part~=error]")).toBeNull();
+});
+
+test("Nach Wünschen wird nur gefragt, wenn das Feld da ist und der Host keine vorgibt", async () => {
+  saveSession({ step: 1, versions: [] });
+  const ideas = holdIdeas();
+  await render(<ImageStudio {...props} features={{ wish: false }} />);
+  await act(async () => root.render(null));
+  const { studio } = await render(<ImageStudio {...props} text={{ wishIdeas: ["Mit Karte"] }} />);
+  expect(studio.querySelector("[part~=suggestion]")?.textContent).toBe("+ Mit Karte");
+  expect(ideas.bodies).toEqual([]);
+});
+
 test("Der Vorschlag lässt sich schon während des Hochladens erstellen", async () => {
   const requests = holdUploads();
   const jobs = holdJobs();
@@ -394,6 +544,44 @@ test("Ein Bild auf der Hintergrund-Kachel ersetzt nicht das Produktfoto", async 
   await act(async () => void studio.querySelector("[part~=look-own]")!.dispatchEvent(drop));
   expect(seen.backgroundUpload).not.toBeNull();
   expect(seen.upload).toBeNull();
+});
+
+test("Schritt 1 nimmt ein Bild aus der Zwischenablage, Eingabefelder behalten ihr Einfügen", async () => {
+  holdUploads();
+  holdJobs();
+  let seen!: Studio;
+  const Probe = () => {
+    seen = useStudio();
+    return null;
+  };
+  const { studio } = await render(<ImageStudio {...props} components={{ Stepper: Probe }} />);
+  const paste = async (target: EventTarget, type = "image/png") => {
+    const event = new Event("paste", { bubbles: true, cancelable: true, composed: true });
+    Object.assign(event, { clipboardData: { files: [new File(["x"], "image", { type })] } });
+    await act(async () => void target.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  expect(await paste(document.body, "application/pdf")).toBe(false);
+  expect(seen.upload).toBeNull();
+  expect(await paste(document.body)).toBe(true);
+  const first = seen.upload?.previewUrl;
+  expect(first).toBeTruthy();
+
+  // Im Wunschfeld bleibt das Foto, auf einem Button kommt das neue
+  expect(await paste(studio.querySelector("textarea")!)).toBe(false);
+  expect(seen.upload?.previewUrl).toBe(first);
+  expect(await paste(studio.querySelector("[part~=look]")!)).toBe(true);
+  expect(seen.upload?.previewUrl).not.toBe(first);
+
+  // Ohne Foto und in den anderen Schritten passiert nichts
+  await act(async () => seen.reset());
+  await act(async () => seen.update({ withoutPhoto: true }));
+  expect(await paste(document.body)).toBe(false);
+  saveSession({});
+  await act(async () => root.render(null));
+  await render(<ImageStudio {...props} components={{ Stepper: Probe }} />);
+  expect(seen.state.step).toBe(2);
+  expect(await paste(document.body)).toBe(false);
 });
 
 test("Lässt sich auf dem Server rendern", () => {

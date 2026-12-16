@@ -19,10 +19,11 @@ export function VariantsStep() {
   if (!approved) return null;
   const planned = state.shots.filter(isPlanned);
   const started = state.shots.some((shot) => !isPlanned(shot));
-  const unusedIdeas = text.variantIdeas.filter((idea) => !state.shots.some((shot) => shot.text === idea));
+  const unusedIdeas = studio.ideas.filter((idea) => !state.shots.some((shot) => shot.text === idea));
   const full = planned.length >= studio.maxVariants;
   const progress = progressOf(state.shots);
-  const lead = !started ? text.planLead : progress ? text.variantsProgress(progress.done, progress.total) : text.pickLead;
+  const finding = studio.pendingIdeas > 0;
+  const lead = finding ? text.findingIdeas : !started ? text.planLead : progress ? text.variantsProgress(progress.done, progress.total) : text.pickLead;
 
   const openCrop = (result: StudioResult) => {
     // Ein Fehler aus einer früheren Aktion gehört nicht in den Dialog
@@ -50,6 +51,15 @@ export function VariantsStep() {
               <ShotTile shot={shot} autoFocus={focusId === shot.id} onEnlarge={setLarge} onCrop={openCrop} />
             </li>
           ))}
+          {Array.from({ length: studio.pendingIdeas }, (_, i) => (
+            <li key={`idea-${i}`} {...slot("grid-item")} aria-hidden="true">
+              <div {...slot("tile", "tile-planned", "tile-idea")}>
+                <span {...slot("tile-frame")}>
+                  <span {...slot("tile-idea-line")} />
+                </span>
+              </div>
+            </li>
+          ))}
           <li {...slot("grid-item")}>
             <button
               {...slot("tile", "tile-add")}
@@ -68,7 +78,7 @@ export function VariantsStep() {
       </div>
       <Actions
         error={studio.error ? text.errors[studio.error] : undefined}
-        hint={cost(planned.length) ?? (config!.demo ? text.demo : undefined)}
+        hint={cost(planned.length || studio.pendingIdeas) ?? (config!.demo ? text.demo : undefined)}
         start={
           <Button tone="quiet" onClick={() => studio.goTo(2)}>
             {text.back}
@@ -80,9 +90,14 @@ export function VariantsStep() {
             {text.createVariants(planned.length)}
           </Button>
         )}
+        {finding && planned.length === 0 && (
+          <Button tone="primary" busy>
+            {text.createVariants(studio.pendingIdeas)}
+          </Button>
+        )}
         {started && (
           <Button
-            tone={planned.length > 0 ? "plain" : "primary"}
+            tone={planned.length > 0 || finding ? "plain" : "primary"}
             busy={studio.finishing}
             disabled={chosen.length === 0}
             onClick={() => void studio.finish()}

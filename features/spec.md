@@ -48,8 +48,8 @@ Einstieg: Button „Zuschneiden“ auf jeder fertigen Kachel (auch beim freigege
 1. Der Server legt eine Fläche im Zielformat an und setzt den vorhandenen Bildteil an die richtige Stelle. Der Rest ist neutral grau. Lange Kante höchstens 2048 px.
 2. Das Modell bekommt das Produktfoto (falls vorhanden) und diese Fläche, mit dem Auftrag, nur das Graue fortzusetzen: gleiche Wand, gleiche Fläche, gleiches Licht, keine neuen Gegenstände.
 3. Die Antwort wird auf die Zielgröße gebracht. Darüber kommt **der originale Bildteil** mit weichem Übergang von etwa 24 px nach innen. Außerhalb des Übergangs ist er unverändert.
-4. Passt die Antwort am Übergang nicht zum Original (mittlere Farbabweichung im Randstreifen über 12 von 255), gilt der Versuch als misslungen.
-5. Danach läuft die vorhandene Kontrolle gegen das Foto. Sie bewertet nur neue Gegenstände in den ergänzten Rändern. Bei neuem Befund oder schlechtem Übergang gibt es insgesamt **eine** Korrektur. Befunde des Ausgangsbildes werden als Hinweis übernommen und lösen keine aus, denn der Originalteil ändert sich nicht.
+4. Passt die Antwort am Übergang nicht zum Original (Farbabweichung über 12 von 255), gilt der Versuch als misslungen. Verglichen werden 8 px breite Streifen direkt innen und außen, in 16 Abschnitten je Naht; es zählt der Median der schlechtesten Seite. So löst ein angeschnittenes Produkt, das kurz hinter der Naht endet, keinen Fehlalarm aus.
+5. Passt der Übergang, läuft die vorhandene Kontrolle gegen das Foto. Sie bewertet nur neue Gegenstände in den ergänzten Rändern. Bei neuem Befund oder schlechtem Übergang gibt es insgesamt **eine** Korrektur. Befunde des Ausgangsbildes werden als Hinweis übernommen und lösen keine aus, denn der Originalteil ändert sich nicht.
 
 Grenze: Der originale Bildteil muss mindestens 30 % der Zielfläche füllen. Das deckt „Ganzes Bild“ zwischen allen Formaten ab, auch 16:9 zu 9:16 (32 %).
 
@@ -135,9 +135,10 @@ Scheitert der Vorabtest, erscheinen nur die Schritte 2 und 3. „Ganzes Bild“ 
 - Drei Produktfotos, je eines pro Stimmung, Ausgangsbild immer 1:1. Je „Ganzes Bild“ in 16:9, 9:16 und einem weiteren Format (3:2, 4:5, 4:3) sowie ein versetzter Rahmen in 3:4. Ein Fall ohne Produktfoto.
 - Farbabweichung am Übergang: 0,7 bis 4,6. Ein Rand aus der falschen Stimmung kam auf 17,9 und mehr. Der Grenzwert liegt deshalb bei 12 statt 24, die Breite des Übergangs bleibt bei 24 px.
 - Auffällig: Im dunklen 16:9-Bild wiederholt sich links die Struktur der Wand leicht.
-- Nicht geprüft: 16:9 zu 9:16 (nur 32 % Original) und ein Produkt, das schon im Ausgangsbild angeschnitten ist.
+- Nachtrag vom 15.12.2026: Der Durchschnitt über die ganze Naht verwarf gute Bilder mit angeschnittenem Produkt (gemessen 20,9). Mit dem Median der Abschnitte sind es dort 1,5, sieben echte Ergebnisse liegen zwischen 0,6 und 1,9.
+- Nicht geprüft: 16:9 zu 9:16 (nur 32 % Original).
 
 ## 7. Offen
 
 - Braucht der Host eigene Formate, etwa feste Pixelmaße für Banner? Vorschlag: erst auf Nachfrage.
-- Ergänzen mit dem echten Modell bei 16:9 zu 9:16 und bei angeschnittenem Produkt prüfen.
+- Ergänzen mit dem echten Modell bei 16:9 zu 9:16 prüfen.

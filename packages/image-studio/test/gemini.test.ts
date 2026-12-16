@@ -42,6 +42,29 @@ it("zeigt der Kontrolle den eigenen Hintergrund als drittes Bild", async () => {
   expect(usual[2].text).not.toContain("Image 3");
 });
 
+it("lässt sich Ideen von einem kleinen Modell in der Sprache des Nutzers geben", async () => {
+  const mock = answer(200, { candidates: [{ content: { parts: [{ text: '["Nah an die Rosen"]' }] } }] });
+  const image = await sharp({ create: { width: 10, height: 10, channels: 3, background: "red" } }).png().toBuffer();
+  const ideas = await gemini({ apiKey: "k" }).ideas!({ kind: "variants", image, wishes: ["mit Kerze"], count: 6, locale: "de" });
+  expect(ideas).toEqual(["Nah an die Rosen"]);
+  const [url, init] = mock.mock.calls[0]!;
+  expect(url).toContain("flash-lite");
+  expect(String(init.body)).toContain("mit Kerze");
+  expect(String(init.body)).toContain("in German");
+});
+
+it("schlägt nur Wünsche vor, die das Produkt selbst betreffen", async () => {
+  const found = [
+    { seen: "white ribbon, bottom right", onProduct: true, wish: "Schrift auf der Schleife gut lesbar" },
+    { seen: "sign behind the wreath", onProduct: false, wish: "Schild weglassen" },
+  ];
+  const mock = answer(200, { candidates: [{ content: { parts: [{ text: JSON.stringify(found) }] } }] });
+  const image = await sharp({ create: { width: 10, height: 10, channels: 3, background: "red" } }).png().toBuffer();
+  const wishes = await gemini({ apiKey: "k" }).ideas!({ kind: "wishes", image, wishes: [], count: 4, locale: "de" });
+  expect(wishes).toEqual(["Schrift auf der Schleife gut lesbar"]);
+  expect(String(mock.mock.calls[0]![1].body)).toContain("special wish");
+});
+
 it("meldet Antworten ohne Bild als abgelehnt und andere Fehler ohne Schlüssel", async () => {
   answer(200, { steps: [{ type: "model_output", content: [{ type: "text" }] }] });
   await expect(generate()).rejects.toMatchObject({ code: "content-rejected" });
