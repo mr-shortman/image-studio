@@ -8,23 +8,16 @@ export type SessionBackend = {
   save(session: Session, leaving: boolean): Promise<number>;
 };
 
-export function createBackend(api: Api, endpoint: string, config: StudioConfig, productId: string | null) {
+export function createBackend(api: Api, config: StudioConfig, productId: string | null) {
   return config.sessions.storage === "database"
     ? serverBackend(api, productId)
-    : browserBackend(`image-studio:3:${JSON.stringify([endpoint, config.sessions.scope, productId])}:`);
+    : browserBackend(`image-studio:3:${JSON.stringify([api.id, config.sessions.scope, productId])}:`);
 }
 
 function serverBackend(api: Api, productId: string | null): SessionBackend {
   return {
     list: ({ archived, after }, signal) =>
-      api.sessions(
-        {
-          ...(productId === null ? {} : { product: productId }),
-          ...(archived ? { archived: "1" } : {}),
-          ...(after ? { after } : {}),
-        },
-        signal,
-      ),
+      api.sessions({ productId, archived, ...(after ? { after } : {}) }, signal),
     save: async ({ id, updatedAt: _, ...session }, leaving) => (await api.saveSession(id, session, leaving)).updatedAt,
   };
 }

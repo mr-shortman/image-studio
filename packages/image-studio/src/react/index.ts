@@ -31,20 +31,39 @@ export { useImageStudio } from "./useImageStudio.js";
 export type { Studio, StudioFeatures, StudioOptions, StudioStep } from "./useImageStudio.js";
 export type { SessionList } from "./session-store.js";
 
-export type { StudioErrorCode } from "./api.js";
-export { ASPECT_RATIOS, CROP_RATIOS, OWN_LOOK, isPlanned, isRunning, statusOf } from "../contract/index.js";
+// Eigener Weg zum Server, z. B. tRPC
+export { ApiError as StudioClientError } from "./api.js";
+export type { StudioClient, StudioErrorCode } from "./api.js";
+export {
+  ASPECT_RATIOS,
+  CROP_RATIOS,
+  ERROR_CODES,
+  OWN_LOOK,
+  isPlanned,
+  isRunning,
+  statusOf,
+} from "../contract/index.js";
 export type {
   AspectRatio,
   CropFrame,
   CropRatio,
+  ErrorCode,
+  ImagesJob,
+  ImagesRequest,
   Locale,
+  PreviewWidth,
   Recipe,
   Review,
   Session,
   SessionState,
+  SessionPage,
+  SessionsRequest,
   SessionStatus,
+  SessionWrite,
   Shot,
   Step,
   StudioConfig,
   StudioResult,
+  UploadRequest,
+  UploadTicket,
 } from "../contract/index.js";

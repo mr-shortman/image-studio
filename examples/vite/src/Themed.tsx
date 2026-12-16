@@ -1,4 +1,4 @@
-import { ImageStudio } from "image-studio/react";
+import { ImageStudio } from "@kalendium/image-studio/react";
 import type { ExampleProps } from "./main";
 
 /** Aussehen, Texte und Ablauf nur über Props, das Studio bleibt abgeschottet. */

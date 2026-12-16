@@ -4,7 +4,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EMPTY_STATE, type Session, type SessionState, type StudioConfig, type StudioResult } from "../src/contract/index.js";
-import { ImageStudio, defaultComponents, useImageStudio, useStudio, type ImageStudioProps, type Studio } from "../src/react/index.js";
+import {
+  ImageStudio,
+  StudioClientError,
+  defaultComponents,
+  useImageStudio,
+  useStudio,
+  type ImageStudioProps,
+  type Studio,
+  type StudioClient,
+} from "../src/react/index.js";
+import { createApi } from "../src/react/api.js";
 import { mergeText, strings } from "../src/react/strings.js";
 import { themeVariables } from "../src/react/theme.js";
 
@@ -587,4 +597,48 @@ test("Schritt 1 nimmt ein Bild aus der Zwischenablage, Eingabefelder behalten ih
 test("Lässt sich auf dem Server rendern", () => {
   expect(renderToString(<ImageStudio {...props} />)).toContain("<div");
   expect(renderToString(<ImageStudio {...props} isolated={false} />)).toContain("is-root");
+});
+
+test("ein eigener Client ersetzt den HTTP-Weg, seine Fehler bekommen die passende Meldung", async () => {
+  const client = {
+    id: "trpc",
+    config: vi.fn(async () => config),
+    createUpload: vi.fn(async () => Promise.reject(new StudioClientError("budget-exceeded"))),
+    startImages: vi.fn(),
+    job: vi.fn(),
+    sessions: vi.fn(),
+    saveSession: vi.fn(),
+    lookUrl: (id: string) => `/looks/${id}`,
+    previewUrl: (id: string, width: number) => `/bilder/${id}?w=${width}`,
+  } satisfies StudioClient;
+  let studio: Studio | undefined;
+  const Own = () => {
+    studio = useImageStudio({ ...props, endpoint: client });
+    return null;
+  };
+  await act(async () => root.render(<Own />));
+  expect(fetch).not.toHaveBeenCalled();
+  expect(studio!.previewUrl("a", 480)).toBe("/bilder/a?w=480");
+  await act(async () => studio!.choosePhoto(new File(["x"], "x.png", { type: "image/png" })));
+  expect(client.createUpload).toHaveBeenCalledWith({ contentType: "image/png", size: 1 });
+  expect(studio!.error).toBe("budget-exceeded");
+});
+
+test("Ideen laufen über den eigenen Client, ohne die Funktion gelten die festen", async () => {
+  const client: StudioClient = {
+    id: "trpc",
+    config: async () => config,
+    createUpload: vi.fn(),
+    startImages: vi.fn(),
+    job: vi.fn(),
+    sessions: vi.fn(),
+    saveSession: vi.fn(),
+    lookUrl: (id) => `/looks/${id}`,
+    previewUrl: (id) => `/bilder/${id}`,
+  };
+  const request = { kind: "wishes", assetId: "foto", locale: "de" } as const;
+  expect(await createApi(client).ideas(request)).toEqual({ ideas: [] });
+  const ideas = vi.fn(async () => ({ ideas: ["Kerzen brennen"] }));
+  expect(await createApi({ ...client, ideas }).ideas(request)).toEqual({ ideas: ["Kerzen brennen"] });
+  expect(ideas).toHaveBeenCalledWith(request, expect.any(AbortSignal));
 });

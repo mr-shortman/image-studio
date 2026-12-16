@@ -20,13 +20,17 @@ import {
   type ImagesJob,
   type ImagesRequest,
   type Look,
+  type PreviewWidth,
   type Review,
   type Session,
   type SessionPage,
   type SessionState,
+  type SessionsRequest,
+  type SessionWrite,
   type Shot,
   type StudioConfig,
   type StudioResult,
+  type UploadRequest,
   type UploadTicket,
   type Variant,
 } from "../contract/index.js";
@@ -34,12 +38,31 @@ import { buildCanvas, composeExtended, cropBytes, planCrop, TRANSITION_TOLERANCE
 import type { StudioDatabase } from "./database.js";
 import { StudioError } from "./errors.js";
 import { checkImage, forModel, preview } from "./images.js";
-import type { ImageModel } from "./model.js";
+import type { ImageModel, TokenUsage } from "./model.js";
 import { buildExtendPrompt, buildPrompt, type ReviewExtension } from "./prompts.js";
 import { sessionSchema } from "./session-schema.js";
 import type { StudioStorage } from "./storage.js";
 
 export type StudioUser = { tenantId: string };
+
+/** Ein angenommener Auftrag für die Warteschlange des Hosts. Reines JSON. */
+export type ImagesTask = { tenantId: string; jobId: string; request: ImagesRequest };
+
+/** Verbrauch eines Bildes, Korrekturen und Kontrollen eingerechnet. Reines Zuschneiden meldet nichts. */
+export type ImageUsage = {
+  tenantId: string;
+  jobId: string;
+  /** Stelle im Auftrag. jobId und index zusammen sind eindeutig. */
+  index: number;
+  task: ImagesRequest["task"];
+  model: string;
+  ok: boolean;
+  /** Begonnene Aufrufe des Bildmodells. */
+  modelCalls: number;
+  /** Geschätzt nach `costPerImageUsd`. */
+  costUsd: number;
+  tokens: TokenUsage;
+};
 
 export type ImageStudioOptions = {
   /** Pfad, unter dem der Handler eingehängt ist, z. B. "/api/image-studio". */
@@ -49,17 +72,51 @@ export type ImageStudioOptions = {
   model: ImageModel;
   /** Speichert die Durchläufe der Nutzer, z. B. `postgresDatabase`. Ohne bleiben sie im Browser des Nutzers. */
   database?: StudioDatabase;
-  /** Wer darf das Studio benutzen? null lehnt die Anfrage ab. */
-  authorize: (request: Request) => Promise<StudioUser | null> | StudioUser | null;
+  /**
+   * Wer darf das Studio benutzen? null lehnt die Anfrage ab. `false` schaltet `fetch` ganz ab, wenn der Host nur
+   * `as` und `run` verwendet und den Zugriff selbst prüft.
+   */
+  authorize: ((request: Request) => Promise<StudioUser | null> | StudioUser | null) | false;
   limits?: { maxVariants?: number; dailyBudgetUsd?: number; maxUploadBytes?: number };
   /** Zeigt im Studio geschätzte Kosten an. */
   showCosts?: boolean;
   /** Hält serverlose Laufzeiten am Leben, bis ein Job fertig ist (in Next.js: after). */
   waitUntil?: (work: Promise<unknown>) => void;
+  /**
+   * Übergibt Aufträge an eine Warteschlange, statt sie in diesem Prozess auszuführen. Der Worker ruft dann `run` auf.
+   * Er muss innerhalb von fünf Minuten beginnen, danach gilt der Auftrag als gescheitert.
+   */
+  enqueue?: (task: ImagesTask) => Promise<void>;
+  /** Wird nach jedem Bild aufgerufen, für das ein Modell lief. Fehler darin gehen an `onError`. */
+  onUsage?: (usage: ImageUsage) => Promise<void> | void;
   onError?: (error: unknown) => void;
 };
 
-export type ImageStudioHandler = { fetch: (request: Request) => Promise<Response> };
+export type StudioImage = { bytes: Uint8Array; contentType: string };
+
+/**
+ * Alle Funktionen des Studios für einen Mandanten, z. B. für tRPC. Die Zugriffsprüfung ist Sache des Aufrufers.
+ * Eingaben werden geprüft, Fehler sind `StudioError`.
+ */
+export type StudioOperations = {
+  config(): StudioConfig;
+  look(lookId: string): Promise<StudioImage>;
+  createUpload(request: UploadRequest): Promise<UploadTicket>;
+  startImages(request: ImagesRequest): Promise<ImagesJob>;
+  job(jobId: string): Promise<ImagesJob>;
+  /** Fragt das Modell direkt in diesem Prozess, auch wenn `enqueue` gesetzt ist. */
+  ideas(request: IdeasRequest): Promise<IdeasResponse>;
+  sessions(query?: SessionsRequest): Promise<SessionPage>;
+  saveSession(sessionId: string, session: SessionWrite): Promise<{ updatedAt: number }>;
+  asset(assetId: string, width?: PreviewWidth): Promise<StudioImage>;
+};
+
+export type ImageStudioHandler = {
+  fetch: (request: Request) => Promise<Response>;
+  as: (user: StudioUser) => StudioOperations;
+  /** Führt einen Auftrag aus `enqueue` aus. Was schon fertig ist, wird nicht noch einmal erzeugt. */
+  run: (task: ImagesTask) => Promise<void>;
+};
 
 const MAX_TEXT = 500;
 const JOB_TIMEOUT_MS = 5 * 60_000;
@@ -70,7 +127,7 @@ const IDEAS = { wishes: 4, variants: 6 } as const satisfies Record<IdeaKind, num
 const MAX_IDEA_LENGTH = 100;
 
 const id = z.uuid();
-const uploadSchema = z.object({
+export const uploadSchema: z.ZodType<UploadRequest, UploadRequest> = z.object({
   contentType: z.enum(["image/jpeg", "image/png", "image/webp"]),
   size: z.number().int().positive(),
 });
@@ -80,7 +137,7 @@ const cropFrameSchema = z.object({
   width: z.number().finite().positive(),
   height: z.number().finite().positive(),
 });
-const imagesSchema = z
+export const imagesSchema: z.ZodType<ImagesRequest, ImagesRequest> = z
   .object({
     idempotencyKey: id,
     task: z.enum(TASKS),
@@ -110,7 +167,7 @@ const imagesSchema = z
     "Zusatzformate gibt es nur beim Zuschnitt",
   );
 
-const ideasSchema = z.object({ kind: z.enum(IDEA_KINDS), assetId: id, locale: z.enum(LOCALES) });
+export const ideasSchema: z.ZodType<IdeasRequest, IdeasRequest> = z.object({ kind: z.enum(IDEA_KINDS), assetId: id, locale: z.enum(LOCALES) });
 
 /** Wovor das Produkt steht: eine Stimmung des Hosts oder der eigene Hintergrund des Nutzers. */
 type Setting = Pick<StudioResult["recipe"], "look" | "backgroundAssetId">;
@@ -139,13 +196,13 @@ const cursorSchema = z
 type StoredJob = { updatedAt: number; job: ImagesJob };
 
 export function createImageStudio(options: ImageStudioOptions): ImageStudioHandler {
-  if (typeof options.authorize !== "function") {
+  const { storage, model, database, authorize } = options;
+  if (authorize !== false && typeof authorize !== "function") {
     throw new Error("image-studio: 'authorize' fehlt. Ohne Zugriffsprüfung startet der Handler nicht.");
   }
   if (options.looks.some((look) => look.id === OWN_LOOK)) {
     throw new Error(`image-studio: Die id "${OWN_LOOK}" ist für den eigenen Hintergrund des Nutzers reserviert.`);
   }
-  const { storage, model, database } = options;
   const basePath = options.basePath.replace(/\/+$/, "");
   const maxUploadBytes = options.limits?.maxUploadBytes ?? 25 * 1024 * 1024;
   const maxVariants = options.limits?.maxVariants ?? 8;
@@ -227,8 +284,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 
   // ------------------------------------------------------------------ Uploads
 
-  async function createUpload(tenant: string, request: Request): Promise<UploadTicket> {
-    const body = await parse(request, uploadSchema);
+  async function createUpload(tenant: string, input: UploadRequest): Promise<UploadTicket> {
+    const body = check(uploadSchema, input);
     if (body.size > maxUploadBytes) throw new StudioError("image-too-large");
     const assetId = randomUUID();
     const direct = await storage.createUpload?.(assetKey(tenant, assetId), body.contentType);
@@ -255,10 +312,15 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 
   // ------------------------------------------------------------------- Bilder
 
-  async function startImages(tenant: string, tenantId: string, request: Request): Promise<ImagesJob> {
-    const body: ImagesRequest = await parse(request, imagesSchema);
+  function checkRequest(input: ImagesRequest): ImagesRequest {
+    const body = check(imagesSchema, input);
     const known = body.lookId === OWN_LOOK || looks.has(body.lookId);
     if (!known || body.texts.length > maxVariants) throw new StudioError("invalid-request");
+    return body;
+  }
+
+  async function startImages(tenant: string, tenantId: string, input: ImagesRequest): Promise<ImagesJob> {
+    const body = checkRequest(input);
 
     // Den Rahmen prüfen, bevor ein Auftrag entsteht: ungültige Zuschnitte werden abgelehnt, nicht bezahlt
     if (body.task === "crop") {
@@ -276,7 +338,17 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     const created = await storage.putIfAbsent(jobKey(tenant, job.id), toJson(stored), "application/json");
     if (!created) return loadJob(tenant, job.id);
 
-    const work = runImages(tenant, job, body)
+    if (options.enqueue) {
+      try {
+        await options.enqueue({ tenantId, jobId: job.id, request: body });
+      } catch (error) {
+        // Derselbe Schlüssel soll nicht auf einen Auftrag warten, den niemand ausführt
+        await saveJob(tenant, failed(job, "internal"));
+        throw error;
+      }
+      return job;
+    }
+    const work = runImages(tenant, tenantId, job, body)
       .then(() => recordJob(tenant, tenantId, body.sessionId, job.id))
       .catch(report);
     options.waitUntil?.(work);
@@ -318,7 +390,17 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     return { photo, base, background, setting, meta, earlier: earlier ?? [] };
   }
 
-  async function runImages(tenant: string, job: ImagesJob, body: ImagesRequest) {
+  async function run({ tenantId, jobId, request }: ImagesTask): Promise<void> {
+    const tenant = tenantKey(tenantId);
+    const body = checkRequest(request);
+    const job = await loadJob(tenant, jobId);
+    // Schon fertig oder so lange gewartet, dass der Nutzer bereits einen Fehler sieht
+    if (job.status !== "running") return;
+    await runImages(tenant, tenantId, job, body);
+    await recordJob(tenant, tenantId, body.sessionId, jobId);
+  }
+
+  async function runImages(tenant: string, tenantId: string, job: ImagesJob, body: ImagesRequest) {
     // Alle Varianten teilen einen Datensatz, deshalb nacheinander schreiben
     const writes = limiter(1);
     const update = (variant: Variant, change: Partial<Variant>) => {
@@ -326,18 +408,39 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       return writes(() => saveJob(tenant, job));
     };
     const loading = loadSources(tenant, body);
+    // Sind alle Bilder schon fertig, wartet niemand darauf. Ein Fehler darf dann nicht den Prozess beenden
+    loading.catch(() => {});
 
+    // Nach einem Neustart des Workers fehlen nur noch die offenen Bilder
+    const open = job.variants.filter((variant) => variant.status === "running");
     await Promise.all(
-      job.variants.map(async (variant) => {
+      open.map(async (variant) => {
+        const meter = createMeter();
         try {
           const { earlier, ...shared } = await loading;
           const sources = { ...shared, wishes: [...earlier, variant.text].filter(Boolean) };
           const result = await imageSlots(() =>
-            createImage(tenant, body, sources, variant, (change) => update(variant, change)),
+            createImage(tenant, body, sources, variant, meter, (change) => update(variant, change)),
           );
           await update(variant, { status: "done", step: undefined, result });
         } catch (error) {
           await update(variant, { status: "failed", step: undefined, error: codeOf(error) });
+        }
+        if (meter.modelCalls === 0 || !options.onUsage) return;
+        try {
+          await options.onUsage({
+            tenantId,
+            jobId: job.id,
+            index: variant.index,
+            task: body.task,
+            model: model.name,
+            ok: variant.status === "done",
+            modelCalls: meter.modelCalls,
+            costUsd: meter.modelCalls * model.costPerImageUsd,
+            tokens: meter.tokens,
+          });
+        } catch (error) {
+          report(error);
         }
       }),
     );
@@ -350,13 +453,16 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     body: ImagesRequest,
     sources: Sources,
     variant: Variant,
+    meter: Meter,
     update: (change: Partial<Variant>) => Promise<unknown>,
   ): Promise<StudioResult> {
-    if (body.task === "crop") return createCrop(tenant, body, sources, update);
+    if (body.task === "crop") return createCrop(tenant, body, sources, meter, update);
     const { photo, base, setting, meta } = sources;
     const attempt = async (rejected?: Review) => {
       await reserveBudget(tenant, model.costPerImageUsd);
+      meter.modelCalls++;
       const image = await model.generate({
+        onTokens: meter.add,
         images: photo ? [photo, base] : [base],
         prompt: buildPrompt({
           task: body.task,
@@ -368,7 +474,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
         aspectRatio: body.aspectRatio,
       });
       await update({ step: "checking" });
-      return { image, review: await reviewImage(sources, image, body) };
+      return { image, review: await reviewImage(sources, image, body, meter) };
     };
 
     let best = await attempt();
@@ -400,6 +506,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     tenant: string,
     body: ImagesRequest,
     sources: Sources,
+    meter: Meter,
     update: (change: Partial<Variant>) => Promise<unknown>,
   ): Promise<StudioResult> {
     const { photo, base, meta } = sources;
@@ -424,7 +531,9 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     const seamFailed = (candidate: { deviation: number }) => !(candidate.deviation <= TRANSITION_TOLERANCE);
     const attempt = async (rejected?: Review, seam?: boolean) => {
       await reserveBudget(tenant, model.costPerImageUsd);
+      meter.modelCalls++;
       const image = await model.generate({
+        onTokens: meter.add,
         images: photo ? [photo, canvasForModel] : [canvasForModel],
         prompt: buildExtendPrompt({ hasPhoto: photo !== undefined, seams: plan.seams, rejected, seam }),
         aspectRatio: body.aspectRatio,
@@ -434,7 +543,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       // Mit sichtbarer Naht wird das Bild ohnehin verworfen, die Kontrolle wäre umsonst bezahlt
       if (seamFailed(composed)) return { ...composed, review: undefined };
       await update({ step: "checking" });
-      const review = await reviewImage(sources, composed.image, body, {
+      const review = await reviewImage(sources, composed.image, body, meter, {
         seams: plan.seams,
         known: [...known.added, ...known.missing],
       });
@@ -514,11 +623,20 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     { photo, background, wishes }: Sources,
     result: Buffer,
     body: ImagesRequest,
+    meter: Meter,
     extension?: ReviewExtension,
   ) {
     if (!photo || !model.review) return undefined;
     try {
-      return await model.review({ photo, result, background, wishes, locale: body.locale, extension });
+      return await model.review({
+        photo,
+        result,
+        background,
+        wishes,
+        locale: body.locale,
+        extension,
+        onTokens: meter.add,
+      });
     } catch (error) {
       report(error);
       return undefined;
@@ -530,8 +648,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   /** Fragen, die gerade laufen. Ein zweiter Tab oder ein Neuladen wartet auf dieselbe Antwort, statt neu zu fragen. */
   const openIdeas = new Map<string, Promise<string[]>>();
 
-  async function suggestIdeas(tenant: string, request: Request): Promise<IdeasResponse> {
-    const body: IdeasRequest = await parse(request, ideasSchema);
+  async function suggestIdeas(tenant: string, input: IdeasRequest): Promise<IdeasResponse> {
+    const body = check(ideasSchema, input);
     if (!model.ideas) return { ideas: [] };
     const key = ideasKey(tenant, body);
     let open = openIdeas.get(key);
@@ -592,15 +710,19 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     }
   }
 
-  async function listSessions(tenant: string, tenantId: string, query: URLSearchParams): Promise<SessionPage> {
-    const cursor = cursorSchema.optional().safeParse(query.get("after") ?? undefined);
-    if (!cursor.success) throw new StudioError("invalid-request");
-    const rows = await database!.listSessions({
+  function sessionDatabase(): StudioDatabase {
+    if (!database) throw new StudioError("not-found");
+    return database;
+  }
+
+  async function listSessions(tenant: string, tenantId: string, query: SessionsRequest): Promise<SessionPage> {
+    const after = query.after === undefined ? undefined : check(cursorSchema, query.after);
+    const rows = await sessionDatabase().listSessions({
       tenantId,
-      productId: query.get("product"),
-      archived: query.get("archived") === "1",
+      productId: query.productId ?? null,
+      archived: query.archived ?? false,
       limit: SESSIONS_PER_PAGE + 1,
-      ...(cursor.data ? { after: cursor.data } : {}),
+      ...(after ? { after } : {}),
     });
     const page = rows.slice(0, SESSIONS_PER_PAGE);
     const last = page.at(-1);
@@ -610,10 +732,10 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     };
   }
 
-  async function saveSession(tenantId: string, sessionId: string, request: Request) {
-    const body = await parse(request, sessionSchema);
+  async function saveSession(tenantId: string, sessionId: string, input: SessionWrite) {
+    const body = check(sessionSchema, input);
     const updatedAt = Date.now();
-    await database!.saveSession(tenantId, { ...body, id: sessionId, updatedAt, state: withOwnUrls(body.state) });
+    await sessionDatabase().saveSession(tenantId, { ...body, id: sessionId, updatedAt, state: withOwnUrls(body.state) });
     return { updatedAt };
   }
 
@@ -628,6 +750,30 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     return { ...state, versions: state.versions.map(own), shots: state.shots.map(own) };
   }
 
+  // -------------------------------------------------------------- Funktionen
+
+  function as({ tenantId }: StudioUser): StudioOperations {
+    const tenant = tenantKey(tenantId);
+    return {
+      config: () => ({ ...config, sessions: { storage: database ? "database" : "browser", scope: tenant } }),
+      async look(lookId) {
+        const look = looks.get(lookId);
+        if (!look) throw new StudioError("not-found");
+        return { bytes: await preview(look.setImage, 768), contentType: "image/webp" };
+      },
+      createUpload: (request) => createUpload(tenant, request),
+      startImages: (request) => startImages(tenant, tenantId, request),
+      job: async (jobId) => loadJob(tenant, checkId(jobId)),
+      ideas: (request) => suggestIdeas(tenant, request),
+      sessions: async (query = {}) => listSessions(tenant, tenantId, query),
+      saveSession: async (sessionId, session) => saveSession(tenantId, checkId(sessionId), session),
+      async asset(assetId, width) {
+        const asset = await loadAsset(tenant, checkId(assetId));
+        return width === undefined ? asset : { bytes: await preview(asset.bytes, width), contentType: "image/webp" };
+      },
+    };
+  }
+
   // ------------------------------------------------------------------ Routing
 
   async function route(request: Request): Promise<Response> {
@@ -636,47 +782,41 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     const [resource, resourceId, ...rest] = url.pathname.slice(basePath.length + 1).split("/");
     if (rest.length > 0) throw new StudioError("not-found");
 
-    const user = await options.authorize(request);
+    const user = authorize ? await authorize(request) : null;
     if (!user) throw new StudioError("unauthorized");
-    // Der Mandant wird Teil des Speicherpfads und darf darin nichts bedeuten
-    const tenant = createHash("sha256").update(user.tenantId).digest("hex").slice(0, 32);
+    const studio = as(user);
 
-    if (resource === "looks" && request.method === "GET") {
-      const look = looks.get(resourceId ?? "");
-      if (!look) throw new StudioError("not-found");
-      return imageResponse(await preview(look.setImage, 768), "image/webp", "private, max-age=3600");
-    }
-    if (resourceId !== undefined && !id.safeParse(resourceId).success) throw new StudioError("not-found");
-
-    if (resource === "sessions" && !database) throw new StudioError("not-found");
-
-    switch (`${request.method} ${resource}${resourceId ? "/:id" : ""}`) {
-      case "GET config": {
-        const sessions = { storage: database ? "database" : "browser", scope: tenant } as const;
-        return json({ ...config, sessions } satisfies StudioConfig);
+    switch (`${request.method} ${resource}${resourceId === undefined ? "" : "/:id"}`) {
+      case "GET looks/:id":
+        return imageResponse(await studio.look(resourceId!), "private, max-age=3600");
+      case "GET config":
+        return json(studio.config());
+      case "GET sessions": {
+        const query = url.searchParams;
+        return json(
+          await studio.sessions({
+            productId: query.get("product"),
+            archived: query.get("archived") === "1",
+            after: query.get("after") ?? undefined,
+          }),
+        );
       }
-      case "GET sessions":
-        return json(await listSessions(tenant, user.tenantId, url.searchParams));
       case "PUT sessions/:id":
-        return json(await saveSession(user.tenantId, resourceId!, request));
+        return json(await studio.saveSession(resourceId!, await readBody<SessionWrite>(request)));
       case "POST uploads":
-        return json(await createUpload(tenant, request), 201);
+        return json(await studio.createUpload(await readBody<UploadRequest>(request)), 201);
       case "PUT uploads/:id":
-        await receiveUpload(tenant, resourceId!, request);
+        await receiveUpload(tenantKey(user.tenantId), checkId(resourceId!), request);
         return new Response(null, { status: 204 });
       case "POST jobs":
-        return json(await startImages(tenant, user.tenantId, request), 202);
+        return json(await studio.startImages(await readBody<ImagesRequest>(request)), 202);
       case "POST ideas":
-        return json(await suggestIdeas(tenant, request));
+        return json(await studio.ideas(await readBody<IdeasRequest>(request)));
       case "GET jobs/:id":
-        return json(await loadJob(tenant, resourceId!));
+        return json(await studio.job(resourceId!));
       case "GET assets/:id": {
-        const asset = await loadAsset(tenant, resourceId!);
         const width = PREVIEW_WIDTHS.find((value) => String(value) === url.searchParams.get("w"));
-        const forever = "private, max-age=31536000, immutable";
-        return width
-          ? imageResponse(await preview(asset.bytes, width), "image/webp", forever)
-          : imageResponse(asset.bytes, asset.contentType, forever);
+        return imageResponse(await studio.asset(resourceId!, width), "private, max-age=31536000, immutable");
       }
       default:
         throw new StudioError("not-found");
@@ -684,6 +824,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   }
 
   return {
+    as,
+    run,
     async fetch(request) {
       try {
         return await route(request);
@@ -694,6 +836,29 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     },
   };
 }
+
+type Meter = { modelCalls: number; tokens: TokenUsage; add: (tokens: TokenUsage) => void };
+
+function createMeter(): Meter {
+  const tokens: TokenUsage = { input: 0, output: 0 };
+  return {
+    modelCalls: 0,
+    tokens,
+    add: ({ input, output }) => {
+      tokens.input += input;
+      tokens.output += output;
+    },
+  };
+}
+
+/** Der Mandant wird Teil des Speicherpfads und darf darin nichts bedeuten. */
+const tenantKey = (tenantId: string) => createHash("sha256").update(tenantId).digest("hex").slice(0, 32);
+
+const failed = (job: ImagesJob, error: ErrorCode): ImagesJob => ({
+  ...job,
+  status: "failed",
+  variants: job.variants.map((variant) => ({ ...variant, status: "failed", step: undefined, error })),
+});
 
 const problems = (review: Review | undefined) => (review ? review.added.length + review.missing.length : 0);
 
@@ -707,7 +872,7 @@ function newInMargin(review: Review, known: Review): Review {
   return { added: review.added.filter((item) => !old.has(normal(item))), missing: [] };
 }
 
-const imageResponse = (bytes: Uint8Array, contentType: string, cacheControl: string) =>
+const imageResponse = ({ bytes, contentType }: StudioImage, cacheControl: string) =>
   new Response(new Uint8Array(bytes), {
     headers: {
       "content-type": contentType,
@@ -720,14 +885,24 @@ const imageResponse = (bytes: Uint8Array, contentType: string, cacheControl: str
 const json = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: { "cache-control": "no-store" } });
 
-async function parse<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
+/** Der Inhalt ist noch ungeprüft, das übernehmen die Funktionen aus `as`. */
+async function readBody<T>(request: Request): Promise<T> {
   // JSON erzwingt bei fremden Seiten eine CORS-Vorabfrage und schützt damit vor CSRF
   if (!request.headers.get("content-type")?.startsWith("application/json")) {
     throw new StudioError("invalid-request");
   }
-  const result = schema.safeParse(await request.json().catch(() => null));
+  return (await request.json().catch(() => null)) as T;
+}
+
+function check<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
   if (!result.success) throw new StudioError("invalid-request", z.prettifyError(result.error));
   return result.data;
+}
+
+function checkId(value: string): string {
+  if (!id.safeParse(value).success) throw new StudioError("not-found");
+  return value;
 }
 
 async function readLimited(request: Request, limit: number): Promise<Buffer> {

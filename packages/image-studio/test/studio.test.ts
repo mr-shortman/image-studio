@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ImagesJob, Review, UploadTicket } from "../src/contract/index.js";
+import type { ImagesJob, ImagesRequest, Review, UploadTicket } from "../src/contract/index.js";
 import {
   createImageStudio,
   defaultLooks,
@@ -14,6 +14,8 @@ import {
   type ImageModel,
   type ImageStudioHandler,
   type ImageStudioOptions,
+  type ImagesTask,
+  type ImageUsage,
   type ReviewInput,
 } from "../src/server/index.js";
 
@@ -102,6 +104,92 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "image-studio-"));
 });
 afterEach(() => rm(directory, { recursive: true, force: true }));
+
+describe("Ohne HTTP", () => {
+  const request = (change: Partial<ImagesRequest> = {}): ImagesRequest => ({
+    idempotencyKey: randomUUID(),
+    task: "proposal",
+    lookId: "hell-neutral",
+    aspectRatio: "1:1",
+    locale: "de",
+    texts: ["Ein Kranz"],
+    ...change,
+  });
+
+  it("übergibt Aufträge an die Warteschlange und führt sie erst mit run aus", async () => {
+    const tasks: ImagesTask[] = [];
+    const { model, generated } = fakeModel();
+    const studio = setup({ model, enqueue: async (task) => void tasks.push(task) });
+    const user = studio.as({ tenantId: "a" });
+    const started = await user.startImages(request());
+    expect(started.status).toBe("running");
+    expect(generated).toHaveLength(0);
+
+    const task = JSON.parse(JSON.stringify(tasks[0])) as ImagesTask;
+    await studio.run(task);
+    const job = await user.job(started.id);
+    expect(job.status).toBe("done");
+    expect((await user.asset(job.variants[0]!.result!.assetId, 480)).contentType).toBe("image/webp");
+
+    await studio.run(task);
+    expect(generated).toHaveLength(1);
+    await expect(studio.as({ tenantId: "b" }).job(started.id)).rejects.toMatchObject({ code: "not-found" });
+  });
+
+  it("erzeugt nach einem Abbruch nur die fehlenden Bilder", async () => {
+    const tasks: ImagesTask[] = [];
+    const { model, generated } = fakeModel();
+    const storage = fileStorage({ directory });
+    const studio = setup({ model, storage, enqueue: async (task) => void tasks.push(task) });
+    const user = studio.as({ tenantId: "a" });
+    const first = await user.startImages(request());
+    await studio.run(tasks[0]!);
+    const baseAssetId = (await user.job(first.id)).variants[0]!.result!.assetId;
+
+    const { id } = await user.startImages(request({ task: "variants", baseAssetId, texts: ["eins", "zwei"] }));
+    const [tenant] = await readdir(directory);
+    const key = `${tenant}/jobs/${id}`;
+    const stored = JSON.parse((await storage.get(key))!.bytes.toString()) as { job: ImagesJob };
+    stored.job.variants[0]!.status = "done";
+    await storage.put(key, Buffer.from(JSON.stringify(stored)), "application/json");
+
+    await studio.run(tasks[1]!);
+    expect(generated).toHaveLength(2);
+    expect((await user.job(id)).status).toBe("done");
+  });
+
+  it("lässt einen Auftrag scheitern, wenn die Warteschlange ihn nicht annimmt", async () => {
+    const studio = setup({ enqueue: () => Promise.reject(new Error("Redis weg")) });
+    const body = request();
+    await expect(studio.as({ tenantId: "a" }).startImages(body)).rejects.toThrow("Redis weg");
+    expect((await studio.as({ tenantId: "a" }).job(body.idempotencyKey)).status).toBe("failed");
+  });
+
+  it("meldet den Verbrauch je Bild samt Korrektur", async () => {
+    const usages: ImageUsage[] = [];
+    const { model } = fakeModel([STAND, CLEAN], 0.05);
+    const generate = model.generate.bind(model);
+    model.generate = async (input) => {
+      input.onTokens?.({ input: 10, output: 100 });
+      return generate(input);
+    };
+    const studio = setup({ model, onUsage: (usage) => void usages.push(usage) });
+    const photoAssetId = await upload(studio, await picture("red"));
+    const job = await run(studio, { photoAssetId });
+    await vi.waitFor(() => expect(usages).toHaveLength(1));
+    expect(usages[0]).toMatchObject({ tenantId: "a", jobId: job.id, index: 0, ok: true, modelCalls: 2, costUsd: 0.1 });
+    expect(usages[0]!.tokens).toEqual({ input: 20, output: 200 });
+  });
+
+  it("prüft Eingaben und schaltet fetch mit authorize: false ab", async () => {
+    const studio = setup({ authorize: false });
+    await expect(studio.as({ tenantId: "a" }).startImages(request({ texts: [] }))).rejects.toMatchObject({
+      code: "invalid-request",
+    });
+    await expect(studio.as({ tenantId: "a" }).asset("../x")).rejects.toMatchObject({ code: "not-found" });
+    expect((await call(studio, "GET", "/config")).status).toBe(401);
+  });
+});
 
 describe("Ablauf", () => {
   it("führt vom Foto über Vorschlag und Änderung zu beschriebenen Varianten", async () => {
@@ -280,6 +368,16 @@ describe("Ideen", () => {
     expect(await (await ask(studio, assetId)).json()).toEqual({ error: "budget-exceeded" });
     expect(ideas).not.toHaveBeenCalled();
     expect(await (await ask(setup(), assetId)).json()).toEqual({ ideas: [] });
+  });
+
+  it("antwortet über as() auch mit Warteschlange direkt", async () => {
+    const enqueue = vi.fn(async () => {});
+    const studio = setup({ model: { ...fakeModel().model, ideas: async () => ["von oben"] }, enqueue });
+    const assetId = await upload(studio, await picture("red"));
+    const user = studio.as({ tenantId: "a" });
+    expect(await user.ideas({ kind: "wishes", assetId, locale: "de" })).toEqual({ ideas: ["Von oben"] });
+    await expect(user.ideas({ kind: "wishes", assetId: "../x", locale: "de" })).rejects.toMatchObject({ code: "invalid-request" });
+    expect(enqueue).not.toHaveBeenCalled();
   });
 });
 

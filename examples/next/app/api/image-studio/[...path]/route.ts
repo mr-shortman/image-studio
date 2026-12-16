@@ -1,5 +1,5 @@
 import { after } from "next/server";
-import { createImageStudio, defaultLooks, demoModel, fileStorage, gemini, postgresDatabase, r2Storage } from "image-studio/server";
+import { createImageStudio, defaultLooks, demoModel, fileStorage, gemini, postgresDatabase, r2Storage } from "@kalendium/image-studio/server";
 import { Pool } from "pg";
 
 const {

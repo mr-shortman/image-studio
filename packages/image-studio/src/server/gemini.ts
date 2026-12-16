@@ -1,11 +1,12 @@
 import sharp from "sharp";
-import type { CropRatio, Locale, Review } from "../contract/index.js";
+import type { Locale, Review } from "../contract/index.js";
 import { StudioError } from "./errors.js";
-import type { ImageModel } from "./model.js";
+import type { GenerateInput, ImageModel, TokenUsage } from "./model.js";
 import { buildIdeasPrompt, buildReviewPrompt, buildWishesPrompt } from "./prompts.js";
 
 export type GeminiOptions = {
-  apiKey: string;
+  /** Als Funktion wird der Schlüssel erst beim ersten Aufruf gebraucht, z. B. wenn nur der Worker ihn kennt. */
+  apiKey: string | (() => string);
   imageModel?: string;
   /** Vergleicht jedes Ergebnis mit dem Foto. */
   reviewModel?: string;
@@ -22,8 +23,14 @@ const COST = { "1K": 0.053, "2K": 0.07 };
 
 const COST_IDEAS = 0.001;
 
-type Interaction = { steps?: { type: string; content?: { type: string; data?: string }[] }[] };
-type Generation = { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+type Interaction = {
+  steps?: { type: string; content?: { type: string; data?: string }[] }[];
+  usage?: { total_input_tokens?: number; total_output_tokens?: number; total_thought_tokens?: number };
+};
+type Generation = {
+  candidates?: { content?: { parts?: { text?: string }[] } }[];
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
+};
 
 const REVIEW_SCHEMA = {
   type: "object",
@@ -47,6 +54,13 @@ const WISHES_SCHEMA = {
 };
 const LANGUAGES = { de: "German", en: "English" } as const satisfies Record<Locale, string>;
 
+type ErrorBody = { error?: { message?: string } } | null;
+
+/** Manche Fehler, z. B. ein ungültiger Schlüssel, kommen von der Interactions API als Liste. */
+function errorMessage(body: ErrorBody | ErrorBody[]): string | undefined {
+  return (Array.isArray(body) ? body[0] : body)?.error?.message;
+}
+
 /** Nano Banana 3 direkt über die Gemini API, mit einem günstigen Textmodell als Kontrolle. */
 export function gemini(options: GeminiOptions): ImageModel {
   if (!options.apiKey) throw new Error("image-studio: gemini braucht 'apiKey'.");
@@ -57,12 +71,16 @@ export function gemini(options: GeminiOptions): ImageModel {
     imageSize = "1K",
   } = options;
 
+  const apiKey = options.apiKey;
+  const readKey = typeof apiKey === "function" ? apiKey : () => apiKey;
+
   async function post<T>(path: string, body: unknown): Promise<T> {
+    const key = readKey();
     const send = () =>
       fetch(`${API}/${path}`, {
         method: "POST",
         headers: {
-          "x-goog-api-key": options.apiKey,
+          "x-goog-api-key": key,
           "content-type": "application/json",
           "api-revision": "2026-05-20",
         },
@@ -76,10 +94,10 @@ export function gemini(options: GeminiOptions): ImageModel {
       response = await send();
     }
     if (response.ok) return (await response.json()) as T;
-    const { error } = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
+    const message = errorMessage(await response.json().catch(() => null));
     const overloaded = response.status === 429 || response.status === 503;
     throw new StudioError(overloaded ? "busy" : "internal", undefined, {
-      cause: new Error(`Gemini ${response.status}: ${error?.message ?? "ohne Meldung"}`),
+      cause: new Error(`Gemini ${response.status}: ${message ?? "ohne Meldung"}`),
     });
   }
 
@@ -91,11 +109,19 @@ export function gemini(options: GeminiOptions): ImageModel {
   });
 
   /** Fragt ein Textmodell und liest seine Antwort als JSON. */
-  async function ask<T>(name: string, parts: unknown[], responseSchema: unknown, temperature: number): Promise<T> {
+  async function ask<T>(
+    name: string,
+    parts: unknown[],
+    responseSchema: unknown,
+    temperature: number,
+    onTokens?: (tokens: TokenUsage) => void,
+  ): Promise<T> {
     const answer = await post<Generation>(`models/${name}:generateContent`, {
       contents: [{ parts }],
       generationConfig: { responseMimeType: "application/json", responseSchema, temperature },
     });
+    const { promptTokenCount = 0, candidatesTokenCount = 0, thoughtsTokenCount = 0 } = answer.usageMetadata ?? {};
+    onTokens?.({ input: promptTokenCount, output: candidatesTokenCount + thoughtsTokenCount });
     return JSON.parse(answer.candidates?.[0]?.content?.parts?.map((item) => item.text ?? "").join("") ?? "") as T;
   }
 
@@ -104,7 +130,7 @@ export function gemini(options: GeminiOptions): ImageModel {
     costPerImageUsd: COST[imageSize],
     costPerIdeasUsd: COST_IDEAS,
 
-    async generate({ images, prompt, aspectRatio }: { images: Buffer[]; prompt: string; aspectRatio: CropRatio }) {
+    async generate({ images, prompt, aspectRatio, onTokens }: GenerateInput) {
       const result = await post<Interaction>("interactions", {
         model: imageModel,
         // Ohne diese Angabe speichert Google Fotos und Ergebnis 55 Tage
@@ -120,6 +146,8 @@ export function gemini(options: GeminiOptions): ImageModel {
           image_size: imageSize,
         },
       });
+      const { total_input_tokens = 0, total_output_tokens = 0, total_thought_tokens = 0 } = result.usage ?? {};
+      onTokens?.({ input: total_input_tokens, output: total_output_tokens + total_thought_tokens });
       const image = result.steps
         ?.filter((step) => step.type === "model_output")
         .flatMap((step) => step.content ?? [])
@@ -129,14 +157,14 @@ export function gemini(options: GeminiOptions): ImageModel {
       return Buffer.from(image.data, "base64");
     },
 
-    async review({ photo, result, background, wishes, locale, extension }) {
+    async review({ photo, result, background, wishes, locale, extension, onTokens }) {
       const images = [photo, result, ...(background ? [background] : [])];
       const prompt = buildReviewPrompt(wishes, LANGUAGES[locale], {
         extension,
         ownBackground: background !== undefined,
       });
       const parts = [...(await Promise.all(images.map(imagePart))), { text: prompt }];
-      const { added, missing } = await ask<Review>(reviewModel, parts, REVIEW_SCHEMA, 0);
+      const { added, missing } = await ask<Review>(reviewModel, parts, REVIEW_SCHEMA, 0, onTokens);
       return { added, missing };
     },
 

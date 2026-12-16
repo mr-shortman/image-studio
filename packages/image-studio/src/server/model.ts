@@ -9,7 +9,11 @@ export type ExtendHint = {
   seams: CropSeams;
 };
 
-export type GenerateInput = {
+export type TokenUsage = { input: number; output: number };
+/** Meldet den Verbrauch eines Aufrufs, sofern der Anbieter ihn nennt. */
+type TokenReport = { onTokens?: (tokens: TokenUsage) => void };
+
+export type GenerateInput = TokenReport & {
   /** Reihenfolge wie im Prompt benannt: Produktfoto, dann Kulisse oder Ausgangsbild. */
   images: Buffer[];
   prompt: string;
@@ -17,7 +21,7 @@ export type GenerateInput = {
   /** Nur bei "crop" mit ergänztem Rand: das letzte Bild ist die graue Fläche, die fortgeschrieben werden soll. */
   extend?: ExtendHint;
 };
-export type ReviewInput = {
+export type ReviewInput = TokenReport & {
   photo: Buffer;
   result: Buffer;
   /** Der eigene Hintergrund des Nutzers. Was darauf zu sehen ist, ist kein Fehler. */

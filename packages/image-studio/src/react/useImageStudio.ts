@@ -12,7 +12,7 @@ import {
   type StudioConfig,
   type StudioResult,
 } from "../contract/index.js";
-import type { StudioErrorCode } from "./api.js";
+import type { StudioClient, StudioErrorCode } from "./api.js";
 import type { SessionList } from "./session-store.js";
 import { mergeText, override, strings, type StudioText, type Strings } from "./strings.js";
 import { useSessions } from "./useSessions.js";
@@ -30,8 +30,11 @@ export type StudioFeatures = {
 };
 
 export type StudioOptions = {
-  /** Adresse des Server-Handlers, z. B. "/api/image-studio". */
-  endpoint: string;
+  /**
+   * Adresse des Server-Handlers, z. B. "/api/image-studio", oder ein eigener Client, z. B. für tRPC.
+   * Den Client außerhalb des Renderns oder mit useMemo anlegen, ein neues Objekt lädt das Studio neu.
+   */
+  endpoint: string | StudioClient;
   locale?: Locale;
   /** Die Liste der Durchläufe zeigt nur solche mit derselben id. */
   product?: { id?: string };

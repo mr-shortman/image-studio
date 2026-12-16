@@ -1,6 +1,6 @@
 import { StrictMode, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
-import type { StudioResult } from "image-studio/react";
+import type { StudioResult } from "@kalendium/image-studio/react";
 import { AppComponents } from "./AppComponents";
 import { Headless } from "./Headless";
 import { Standard } from "./Standard";

@@ -6,13 +6,16 @@ import type {
   ImagesRequest,
   PreviewWidth,
   SessionPage,
+  SessionsRequest,
   SessionWrite,
   StudioConfig,
+  UploadRequest,
   UploadTicket,
 } from "../contract/index.js";
 
 export type StudioErrorCode = ErrorCode | "offline";
 
+/** Auch ein eigener Client wirft diesen Fehler, damit das Studio die passende Meldung zeigt. */
 export class ApiError extends Error {
   readonly code: StudioErrorCode;
   constructor(code: StudioErrorCode) {
@@ -27,7 +30,30 @@ const OFFLINE_POLL_MS = 5000;
 /** Länger lohnt sich das Warten nicht, dann gelten die festen Ideen. */
 const IDEAS_LIMIT_MS = 15_000;
 
-export type Api = ReturnType<typeof createApi>;
+/**
+ * Der Weg zum Server. Eine Adresse genügt für den mitgelieferten Handler. Mit einem eigenen Client laufen die
+ * Aufrufe z. B. über tRPC, die passenden Gegenstücke liefert `createImageStudio(…).as(user)`.
+ */
+export type StudioClient = {
+  /** Unterscheidet gemerkte Durchläufe verschiedener Studios im Browser. */
+  id: string;
+  config(signal: AbortSignal): Promise<StudioConfig>;
+  createUpload(request: UploadRequest): Promise<UploadTicket>;
+  startImages(request: ImagesRequest): Promise<ImagesJob>;
+  job(jobId: string, signal: AbortSignal): Promise<ImagesJob>;
+  /** Ideen passend zum Bild. Ohne diese Funktion gelten die festen aus den Texten. */
+  ideas?(request: IdeasRequest, signal: AbortSignal): Promise<IdeasResponse>;
+  sessions(request: SessionsRequest, signal: AbortSignal): Promise<SessionPage>;
+  /** leaving: Der Nutzer schließt gerade die Seite, die Anfrage soll trotzdem noch rausgehen. */
+  saveSession(id: string, session: SessionWrite, leaving: boolean): Promise<{ updatedAt: number }>;
+  /** Adressen für <img>, deshalb ohne Promise. */
+  lookUrl(lookId: string): string;
+  previewUrl(assetId: string, width: PreviewWidth): string;
+  /** Bezugspunkt für relative Adressen vom Server. Standard: die aktuelle Seite. */
+  baseUrl?: string;
+  /** Abstand zwischen zwei Abfragen eines laufenden Auftrags. */
+  pollMs?: number;
+};
 
 /**
  * Wartet bis zur nächsten Abfrage. Browser bremsen Timer in Tabs im Hintergrund stark aus. Wer zurückkommt oder wieder
@@ -75,23 +101,24 @@ function sendFile(
   });
 }
 
-export function createApi(endpoint: string) {
-  const root = endpoint.replace(/\/+$/, "");
-
-  async function send(url: string, init?: RequestInit): Promise<Response> {
-    let response: Response;
-    try {
-      response = await fetch(url, init);
-    } catch (error) {
-      if (init?.signal?.aborted) throw error;
-      throw new ApiError("offline");
-    }
-    if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as { error?: ErrorCode } | null;
-      throw new ApiError(body?.error ?? "internal");
-    }
-    return response;
+async function send(url: string, init?: RequestInit): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    throw new ApiError("offline");
   }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: ErrorCode } | null;
+    throw new ApiError(body?.error ?? "internal");
+  }
+  return response;
+}
+
+/** Spricht mit dem mitgelieferten Handler. */
+export function httpClient(endpoint: string): StudioClient {
+  const root = endpoint.replace(/\/+$/, "");
   const get = async <T>(path: string, signal: AbortSignal) =>
     (await send(root + path, { signal })).json() as Promise<T>;
   const write = async <T>(method: "POST" | "PUT", path: string, body: unknown, init: RequestInit = {}) =>
@@ -103,26 +130,51 @@ export function createApi(endpoint: string) {
         ...init,
       })
     ).json() as Promise<T>;
-  /** Der Server nennt Pfade relativ zu seiner eigenen Adresse, der Speicher auch vollständige URLs. */
-  const absolute = (url: string) => new URL(url, new URL(root, window.location.href)).href;
 
   return {
+    id: endpoint,
+    baseUrl: root,
+    lookUrl: (lookId) => `${root}/looks/${encodeURIComponent(lookId)}`,
+    previewUrl: (assetId, width) => `${root}/assets/${assetId}?w=${width}`,
+    config: (signal) => get("/config", signal),
+    createUpload: (request) => write("POST", "/uploads", request),
+    startImages: (request) => write("POST", "/jobs", request),
+    job: (jobId, signal) => get(`/jobs/${jobId}`, signal),
+    ideas: (request, signal) => write("POST", "/ideas", request, { signal }),
+    sessions: ({ productId, archived, after }, signal) => {
+      const query = new URLSearchParams({
+        ...(productId == null ? {} : { product: productId }),
+        ...(archived ? { archived: "1" } : {}),
+        ...(after ? { after } : {}),
+      });
+      return get(`/sessions?${query}`, signal);
+    },
+    saveSession: (id, session, leaving) => write("PUT", `/sessions/${id}`, session, { keepalive: leaving }),
+  };
+}
+
+export type Api = ReturnType<typeof createApi>;
+
+export function createApi(endpoint: string | StudioClient) {
+  const client = typeof endpoint === "string" ? httpClient(endpoint) : endpoint;
+  /** Der Server nennt Pfade relativ zu seiner eigenen Adresse, der Speicher auch vollständige URLs. */
+  const absolute = (url: string) => new URL(url, new URL(client.baseUrl ?? "", window.location.href)).href;
+
+  return {
+    id: client.id,
     absolute,
-    lookUrl: (lookId: string) => `${root}/looks/${encodeURIComponent(lookId)}`,
-    previewUrl: (assetId: string, width: PreviewWidth) => `${root}/assets/${assetId}?w=${width}`,
-    config: (signal: AbortSignal) => get<StudioConfig>("/config", signal),
+    lookUrl: (lookId: string) => client.lookUrl(lookId),
+    previewUrl: (assetId: string, width: PreviewWidth) => client.previewUrl(assetId, width),
+    config: (signal: AbortSignal) => client.config(signal),
     start: (request: Omit<ImagesRequest, "idempotencyKey">) =>
-      write<ImagesJob>("POST", "/jobs", { ...request, idempotencyKey: crypto.randomUUID() }),
-    ideas: (request: IdeasRequest) =>
-      write<IdeasResponse>("POST", "/ideas", request, { signal: AbortSignal.timeout(IDEAS_LIMIT_MS) }),
-    sessions: (query: Record<string, string>, signal: AbortSignal) =>
-      get<SessionPage>(`/sessions?${new URLSearchParams(query)}`, signal),
-    /** keepalive: Die Anfrage geht auch dann noch raus, wenn der Nutzer die Seite gerade schließt. */
-    saveSession: (id: string, session: SessionWrite, keepalive: boolean) =>
-      write<{ updatedAt: number }>("PUT", `/sessions/${id}`, session, { keepalive }),
+      client.startImages({ ...request, idempotencyKey: crypto.randomUUID() }),
+    ideas: async (request: IdeasRequest): Promise<IdeasResponse> =>
+      client.ideas ? client.ideas(request, AbortSignal.timeout(IDEAS_LIMIT_MS)) : { ideas: [] },
+    sessions: (request: SessionsRequest, signal: AbortSignal) => client.sessions(request, signal),
+    saveSession: (id: string, session: SessionWrite, leaving: boolean) => client.saveSession(id, session, leaving),
     /** Meldet über onProgress den Anteil, der schon übertragen ist (0 bis 1). */
     async upload(file: Blob, onProgress: (share: number) => void): Promise<string> {
-      const ticket = await write<UploadTicket>("POST", "/uploads", { contentType: file.type, size: file.size });
+      const ticket = await client.createUpload({ contentType: file.type, size: file.size });
       const { url, method, headers } = ticket.upload;
       await sendFile(absolute(url), { method, headers, body: file, onProgress });
       return ticket.assetId;
@@ -133,9 +185,9 @@ export function createApi(endpoint: string) {
      */
     async follow(jobId: string, signal: AbortSignal, onChange: (job: ImagesJob) => void): Promise<void> {
       for (;;) {
-        let wait = POLL_MS;
+        let wait = client.pollMs ?? POLL_MS;
         try {
-          const job = await get<ImagesJob>(`/jobs/${jobId}`, signal);
+          const job = await client.job(jobId, signal);
           onChange(job);
           if (job.status !== "running") return;
         } catch (error) {

@@ -8,7 +8,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "image-studio": "workspace:*",
+    "@kalendium/image-studio": "workspace:*",
     "next": "^16.5.0",
     "pg": "^8.23.1",
     "react": "^19.3.0",

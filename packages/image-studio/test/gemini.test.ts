@@ -71,4 +71,7 @@ it("meldet Antworten ohne Bild als abgelehnt und andere Fehler ohne Schlüssel",
   answer(400, { error: { message: "Invalid argument" } });
   const error = await generate().catch((reason: Error) => reason);
   expect(error).toMatchObject({ code: "internal", cause: { message: "Gemini 400: Invalid argument" } });
+  // So antwortet die Interactions API auf einen ungültigen Schlüssel
+  answer(400, [{ error: { message: "API key not valid" } }]);
+  await expect(generate()).rejects.toMatchObject({ cause: { message: "Gemini 400: API key not valid" } });
 });
