@@ -18,7 +18,7 @@ import {
   viewToFrame,
   wholeFrame,
 } from "../src/react/CropDialog.js";
-import { composeExtended, cropBytes, planCrop, TRANSITION_TOLERANCE } from "../src/server/crop.js";
+import { composeExtended, cropBytes, extendPlain, planCrop, TRANSITION_TOLERANCE } from "../src/server/crop.js";
 import { buildExtendPrompt, buildReviewPrompt } from "../src/server/prompts.js";
 import {
   createImageStudio,
@@ -40,15 +40,18 @@ const picture = (color: string, width = 600, height = 400) =>
   sharp({ create: { width, height, channels: 3, background: color } }).png().toBuffer();
 
 /** Links rot, rechts blau: macht sichtbar, wo der Originalteil auf der Fläche sitzt. */
-const twoTone = async (width = 1024, height = 1024) => {
-  const blue = await sharp({ create: { width: width / 2, height, channels: 3, background: "blue" } })
+const twoTone = async (width = 1024, height = 1024) =>
+  sharp({ create: { width, height, channels: 3, background: "red" } })
+    .composite([{ input: await picture("blue", width / 2, height), left: width / 2, top: 0 }])
     .png()
     .toBuffer();
-  return sharp({ create: { width, height, channels: 3, background: "red" } })
-    .composite([{ input: blue, left: width / 2, top: 0 }])
+
+/** Oben rot, unten blau: Die Ränder links und rechts sind nicht einfarbig, dafür braucht es das Modell. */
+const banded = async (width = 1024, height = 1024) =>
+  sharp({ create: { width, height, channels: 3, background: "red" } })
+    .composite([{ input: await picture("blue", width, height / 2), left: 0, top: height / 2 }])
     .png()
     .toBuffer();
-};
 
 /** Modell, das seine Aufrufe merkt. */
 function fakeModel(reviews: Review[] = [], costPerImageUsd = 0) {
@@ -307,6 +310,59 @@ describe("Zuschnitt mit Ergänzung (Weg B)", () => {
     expect((await pixelAt(bytes, 1400, 512))[2]).toBeGreaterThan(200);
   });
 
+  describe("einfarbiger Rand", () => {
+    /** Rotes Produkt in der Mitte auf einem Grund. */
+    const onGround = async (background: { r: number; g: number; b: number; alpha: number }) =>
+      sharp({ create: { width: 1024, height: 1024, channels: 4, background } })
+        .composite([{ input: await picture("red", 400, 400) }])
+        .png()
+        .toBuffer();
+    const extend = async (source: Buffer) => {
+      const { model, generated } = fakeModel([], 0.5);
+      const studio = setup({ model });
+      const body = cropBody(await upload(studio, source), "16:9", wholeFrame(1024, 1024, "16:9"));
+      const { status, result } = (await run(studio, body)).variants[0]!;
+      return { status, result: result!, bytes: await assetBytes(studio, result!.assetId), generated };
+    };
+
+    it("setzt Weiß ohne Modell fort, ob deckend oder durchsichtig", async () => {
+      for (const ground of [
+        { r: 255, g: 255, b: 255, alpha: 1 },
+        { r: 0, g: 0, b: 0, alpha: 0 },
+      ]) {
+        const { status, result, bytes, generated } = await extend(await onGround(ground));
+        expect([status, generated.length]).toEqual(["done", 0]);
+        expect(result).toMatchObject({ width: 1820, height: 1024, recipe: { crop: { extended: false } } });
+        // Rand, Übergang und freier Teil des Originals sind weiß, das Produkt bleibt rot
+        for (const x of [0, 50, 405, 500, 1819]) expect(await pixelAt(bytes, x, 100)).toEqual([255, 255, 255]);
+        expect(await pixelAt(bytes, 910, 512)).toEqual([255, 0, 0]);
+      }
+    });
+
+    it("lässt sich von leichtem Rauschen nicht beirren", async () => {
+      const ground = await sharp({
+        create: { width: 1024, height: 1024, channels: 3, background: "white", noise: { type: "gaussian", mean: 240, sigma: 2 } },
+      })
+        .png()
+        .toBuffer();
+      const { status, bytes, generated } = await extend(ground);
+      expect([status, generated.length]).toEqual(["done", 0]);
+      for (const value of await pixelAt(bytes, 50, 100)) expect(value).toBeGreaterThan(237);
+    });
+
+    it("fragt das Modell, sobald etwas bis an den Rand reicht oder er einen Verlauf hat", async () => {
+      const white = await picture("white", 1024, 1024);
+      const cut = await sharp(white).composite([{ input: await picture("green", 60, 20), left: 0, top: 500 }]).png().toBuffer();
+      const gradient = Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><linearGradient id="g" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e6e6e6"/></linearGradient><rect width="1024" height="1024" fill="url(#g)"/></svg>`,
+      );
+      for (const source of [cut, await sharp(gradient).png().toBuffer()]) {
+        const plan = await planCrop(source, wholeFrame(1024, 1024, "16:9"), "16:9");
+        expect(await extendPlain(source, plan)).toBeNull();
+      }
+    });
+  });
+
   it("schneidet links ab und ergänzt rechts, der Originalteil sitzt richtig", async () => {
     const studio = setup({ model: demoModel({ delayMs: 0 }) });
     const source = await twoTone();
@@ -328,7 +384,7 @@ describe("Zuschnitt mit Ergänzung (Weg B)", () => {
 
   it("deckt 16:9 zu 9:16 mit dem ganzen Bild ab und begrenzt auf 2048 px", async () => {
     const studio = setup({ model: demoModel({ delayMs: 0 }) });
-    const baseAssetId = await upload(studio, await picture("red", 1600, 900));
+    const baseAssetId = await upload(studio, await twoTone(1600, 900));
     const result = (
       await run(studio, cropBody(baseAssetId, "9:16", wholeFrame(1600, 900, "9:16")))
     ).variants[0]!.result!;
@@ -341,7 +397,7 @@ describe("Zuschnitt mit Ergänzung (Weg B)", () => {
     const { model, generated } = fakeModel();
     const errors: unknown[] = [];
     const studio = setup({ model, onError: (error) => errors.push(error) });
-    const baseAssetId = await upload(studio, await picture("red", 1024, 1024));
+    const baseAssetId = await upload(studio, await banded());
     const job = await run(studio, cropBody(baseAssetId, "16:9", wholeFrame(1024, 1024, "16:9")));
     expect(job.variants[0]!.status).toBe("failed");
     expect(job.variants[0]!.error).toBe("internal");
@@ -360,7 +416,7 @@ describe("Zuschnitt mit Ergänzung (Weg B)", () => {
     const { model, generated } = fakeModel();
     const review = vi.fn(model.review!);
     const studio = setup({ model: { ...model, review } });
-    const baseAssetId = await upload(studio, await picture("red", 1024, 1024));
+    const baseAssetId = await upload(studio, await banded());
     const body = cropBody(baseAssetId, "16:9", wholeFrame(1024, 1024, "16:9"));
     const job = await run(studio, { ...body, photoAssetId: baseAssetId });
     expect(job.variants[0]!.status).toBe("failed");
@@ -441,7 +497,7 @@ describe("Befunde und Aufträge beim Ergänzen", () => {
       costPerImageUsd: 0,
       async generate(input) {
         generated.push(input);
-        return picture("red", 1024, 1024);
+        return banded();
       },
       async review(input) {
         reviewed.push(input);

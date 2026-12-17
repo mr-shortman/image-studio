@@ -24,13 +24,13 @@ export const SLOTS = [
   "look-own", "look-empty", "look-empty-active", "look-progress", "look-progress-bar", "look-note",
   "formats", "format", "format-selected", "format-thumb", "format-shape",
 
-  "editor", "stage", "stage-image", "stage-image-contained", "compare", "compare-idle", "compare-image", "compare-label",
+  "editor", "stage", "stage-checking", "stage-image", "stage-image-contained", "compare", "compare-idle", "compare-image", "compare-label",
   "side-frame", "side", "side-idle", "side-hidden", "wait", "wait-wish", "wait-wish-label", "wait-tip", "wait-next", "notice", "notice-text", "notice-label",
   "refine", "refine-label", "refine-row", "suggestions", "suggestion", "suggestion-pending",
   "versions", "versions-label", "versions-list", "version", "version-selected", "version-image", "use-only",
 
-  "grid", "grid-item", "tile", "tile-selected", "tile-planned", "tile-idea", "tile-idea-line", "tile-pending", "tile-add", "tile-frame", "tile-image",
-  "tile-tick", "tile-corners", "tile-corner", "tile-label", "tile-warning", "tile-error", "tile-retry",
+  "grid", "grid-item", "tile", "tile-selected", "tile-planned", "tile-idea", "tile-idea-line", "tile-pending", "tile-checking", "tile-add", "tile-frame", "tile-image",
+  "tile-tick", "tile-corners", "tile-corner", "tile-label", "tile-warning", "tile-fix", "tile-error", "tile-retry",
   "crop", "crop-stage", "crop-image", "crop-image-gliding", "crop-added", "crop-controls", "crop-formats", "crop-row", "crop-zoom", "crop-slider",
   "crop-size", "crop-note",
   "dialog", "lightbox", "lightbox-item", "lightbox-photo", "lightbox-image", "lightbox-caption",

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   EMPTY_STATE,
   OWN_LOOK,
+  baseOf,
   currentVersion,
   isPlanned,
   type AspectRatio,
@@ -16,15 +17,21 @@ import {
   type StudioResult,
 } from "../contract/index.js";
 import { ApiError, type Api, type StudioErrorCode } from "./api.js";
+import { preparePhoto } from "./photo.js";
 import type { SessionStore } from "./session-store.js";
 import { useIdeas } from "./useIdeas.js";
 
-const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
 const PLANNED_AT_START = 3;
+
+/** Ob der Browser oder der Server das Format lesen kann, zeigt sich erst danach. */
+const isImage = (file: File) => file.type.startsWith("image/");
 
 const newShot = (text: string): Shot => ({ id: crypto.randomUUID(), text });
 const RUNNING = { status: "running", step: "generating" } as const;
 const runningShot = (text: string): Shot => ({ ...newShot(text), variant: RUNNING });
+/** Ein Zuschnitt beginnt je nach Rahmen mit einem anderen Arbeitsschritt, den nennt der Server. */
+const runningCrop = ({ id, variants }: ImagesJob) =>
+  ({ jobId: id, index: 0, variant: { ...RUNNING, step: variants[0]?.step ?? RUNNING.step } }) as const;
 
 /** Plant Varianten nach den besten Ideen. Was der Nutzer inzwischen selbst geplant hat, bleibt. */
 const planIdeas = (state: SessionState, ideas: string[], max: number): SessionState => ({
@@ -181,7 +188,7 @@ export function useWizard(options: {
   const choosePhoto = async (file: File): Promise<void> => {
     if (!store) return;
     setLocal({ error: null });
-    if (!ACCEPTED.includes(file.type)) return setLocal({ error: fail(new ApiError("unsupported-image")) });
+    if (!isImage(file)) return setLocal({ error: fail(new ApiError("unsupported-image")) });
     const previewUrl = URL.createObjectURL(file);
     URL.revokeObjectURL(previews.current.get(sessionId) ?? "");
     previews.current.set(sessionId, previewUrl);
@@ -196,7 +203,7 @@ export function useWizard(options: {
 
   const storePhoto = async (store: SessionStore, file: File, previewUrl: string, isLatest: () => boolean) => {
     try {
-      const photoAssetId = await api.upload(file, (progress) => {
+      const photoAssetId = await api.upload(await preparePhoto(file), (progress) => {
         if (isLatest()) setLocal({ upload: { previewUrl, progress } });
       });
       if (!isLatest()) return null;
@@ -222,17 +229,19 @@ export function useWizard(options: {
   const chooseBackground = async (file: File): Promise<void> => {
     if (!store) return;
     setLocal({ error: null });
-    if (!ACCEPTED.includes(file.type)) return setLocal({ error: fail(new ApiError("unsupported-image")) });
+    if (!isImage(file)) return setLocal({ error: fail(new ApiError("unsupported-image")) });
     const before = saved.lookId;
     const previewUrl = URL.createObjectURL(file);
     setLocal({ backgroundUpload: { previewUrl, progress: 0 } });
     patch({ lookId: OWN_LOOK });
     // Bei zwei Bildern kurz hintereinander zählt nur das letzte
     const isLatest = () => backgrounds.current.get(sessionId) === task;
-    const task: Promise<string | null> = api
-      .upload(file, (progress) => {
-        if (isLatest()) setLocal({ backgroundUpload: { previewUrl, progress } });
-      })
+    const task: Promise<string | null> = preparePhoto(file)
+      .then((image) =>
+        api.upload(image, (progress) => {
+          if (isLatest()) setLocal({ backgroundUpload: { previewUrl, progress } });
+        }),
+      )
       .then(
         (backgroundAssetId) => {
           if (!isLatest()) return null;
@@ -332,27 +341,33 @@ export function useWizard(options: {
     );
   };
 
+  /** Das geänderte Bild behält sein Format, auch wenn in Schritt 1 inzwischen ein anderes gewählt ist. */
+  const change = (base: StudioResult, text: string, replaces?: string) => {
+    const shot = { ...runningShot(text), baseAssetId: base.assetId };
+    return submit(
+      { ...common(), task: "refine", aspectRatio: base.recipe.aspectRatio, baseAssetId: base.assetId, texts: [text] },
+      (job) => addVersion(shot, job, { replaces }),
+      { draft: { shot, replaces } },
+    );
+  };
+
   const refine = (text: string) => {
     const base = current?.variant?.result;
-    if (!base) return Promise.resolve(false);
-    const shot = runningShot(text);
-    return submit(
-      { ...common(), task: "refine", baseAssetId: base.assetId, texts: [text] },
-      (job) => addVersion(shot, job),
-      { draft: { shot } },
-    );
+    return base ? change(base, text) : Promise.resolve(false);
   };
 
   /** Ein fehlgeschlagenes Bild wird aus der Liste genommen und mit denselben Angaben neu gestartet. */
   const retryVersion = async () => {
     if (!current || local.draft) return;
     const { id, text } = current;
-    const previous = state.versions[state.versions.findIndex((shot) => shot.id === id) - 1]?.variant?.result;
+    const base = baseOf(state, current);
+    if (base) {
+      await change(base, text, id);
+      return;
+    }
     const shot = runningShot(text);
     await submit(
-      previous
-        ? { ...common(), task: "refine", baseAssetId: previous.assetId, texts: [text] }
-        : { ...common(), task: "proposal", texts: [text] },
+      { ...common(), task: "proposal", texts: [text] },
       (job) => addVersion(shot, job, { replaces: id }),
       { draft: { shot, replaces: id } },
     );
@@ -380,7 +395,13 @@ export function useWizard(options: {
     if (!approved || shots.length === 0) return Promise.resolve(false);
     const positions = new Map(shots.map((shot, index) => [shot.id, index]));
     return submit(
-      { ...common(), task: "variants", baseAssetId: approved.assetId, texts: shots.map((shot) => shot.text.trim()) },
+      {
+        ...common(),
+        task: "variants",
+        aspectRatio: approved.recipe.aspectRatio,
+        baseAssetId: approved.assetId,
+        texts: shots.map((shot) => shot.text.trim()),
+      },
       (job) =>
         store?.started(sessionId, (s) => ({
           ...s,
@@ -407,14 +428,36 @@ export function useWizard(options: {
             ...s.shots,
             {
               ...newShot(""),
-              jobId: job.id,
-              index: 0,
-              variant: RUNNING,
+              ...runningCrop(job),
               crop: { baseAssetId: base.assetId, baseWidth: base.width, baseHeight: base.height, ratio, frame },
             },
           ],
         })),
     );
+  };
+
+  /**
+   * Lässt ein Bild aus Schritt 3 korrigieren. Das Ergebnis kommt als eigenes dazu, so lassen sich beide vergleichen.
+   * Mit `failed` wird ein gescheiterter Versuch an derselben Stelle wiederholt.
+   */
+  const correct = (base: StudioResult, text: string, failed?: Shot) => {
+    const shot = failed ?? { ...newShot(text), baseAssetId: base.assetId };
+    return submit(
+      { ...common(), task: "refine", aspectRatio: base.recipe.aspectRatio, baseAssetId: base.assetId, texts: [text] },
+      (job) =>
+        store?.started(sessionId, (s) => {
+          const running = { ...shot, jobId: job.id, index: 0, variant: RUNNING };
+          return {
+            ...s,
+            shots: failed ? s.shots.map((other) => (other.id === shot.id ? running : other)) : [...s.shots, running],
+          };
+        }),
+      { starting: [shot.id] },
+    );
+  };
+  const restartCorrection = (shot: Shot) => {
+    const base = results.find(({ assetId }) => assetId === shot.baseAssetId);
+    return base ? correct(base, shot.text, shot) : Promise.resolve(false);
   };
 
   /** Ein fehlgeschlagener Zuschnitt wird mit denselben Angaben neu gestartet. */
@@ -426,11 +469,7 @@ export function useWizard(options: {
       (job) =>
         store?.started(sessionId, (s) => ({
           ...s,
-          shots: s.shots.map((other) =>
-            other.id === shot.id
-              ? { ...other, jobId: job.id, index: 0, variant: RUNNING }
-              : other,
-          ),
+          shots: s.shots.map((other) => (other.id === shot.id ? { ...other, ...runningCrop(job) } : other)),
         })),
       { starting: [shot.id] },
     );
@@ -451,6 +490,11 @@ export function useWizard(options: {
       setLocal({ finishing: false });
     }
   };
+
+  /** Alle fertigen Bilder in der Reihenfolge, in der sie zu sehen sind. */
+  const results = [approved, ...state.shots.map((shot) => shot.variant?.result)].filter(
+    (result): result is StudioResult => result !== undefined,
+  );
 
   const { draft, starting: _, ...visible } = local;
   return {
@@ -477,6 +521,8 @@ export function useWizard(options: {
     retryVersion,
     approve,
     createShots,
+    correct,
+    restartCorrection,
     startCrop,
     restartCrop,
     addShot: (text: string) => {
@@ -494,10 +540,7 @@ export function useWizard(options: {
           ? s.selected.filter((other) => other !== assetId)
           : [...s.selected, assetId],
       })),
-    /** Alle fertigen Bilder in der Reihenfolge, in der sie zu sehen sind. */
-    results: [approved, ...state.shots.map((shot) => shot.variant?.result)].filter(
-      (result): result is StudioResult => result !== undefined,
-    ),
+    results,
     reset: () => store?.create(),
   };
 }

@@ -33,12 +33,13 @@ import {
   type UploadRequest,
   type UploadTicket,
   type Variant,
+  type VariantStep,
 } from "../contract/index.js";
-import { buildCanvas, composeExtended, cropBytes, planCrop, TRANSITION_TOLERANCE } from "./crop.js";
+import { buildCanvas, composeExtended, cropBytes, extendPlain, planCrop, TRANSITION_TOLERANCE } from "./crop.js";
 import type { StudioDatabase } from "./database.js";
 import { StudioError } from "./errors.js";
 import { checkImage, forModel, preview } from "./images.js";
-import type { ImageModel, TokenUsage } from "./model.js";
+import type { GenerateInput, ImageModel, TokenUsage } from "./model.js";
 import { buildExtendPrompt, buildPrompt, type ReviewExtension } from "./prompts.js";
 import { sessionSchema } from "./session-schema.js";
 import type { StudioStorage } from "./storage.js";
@@ -59,7 +60,7 @@ export type ImageUsage = {
   ok: boolean;
   /** Begonnene Aufrufe des Bildmodells. */
   modelCalls: number;
-  /** Geschätzt nach `costPerImageUsd`. */
+  /** Geschätzt nach `costPerImageUsd`. Aufrufe, die der Anbieter abgelehnt hat, kosten nichts. */
   costUsd: number;
   tokens: TokenUsage;
 };
@@ -175,6 +176,12 @@ type Setting = Pick<StudioResult["recipe"], "look" | "backgroundAssetId">;
 /** Was der Server je Bild zusätzlich zu den Wünschen merkt. Bilder von früher haben keine Kulisse gespeichert. */
 type ResultMeta = { origin: StudioResult["origin"]; review?: Review; setting?: Setting };
 
+/** Ein Versuch des Modells. assetId fehlt, solange das Bild noch nicht abgelegt ist. */
+type Candidate = { image: Buffer; assetId?: string; review?: Review };
+
+/** Meldet einen Zwischenstand. Gespeichert wird er nebenbei. */
+type Progress = (change: Pick<Variant, "step" | "previewAssetId">) => void;
+
 /** Was alle Bilder eines Auftrags gemeinsam haben. */
 type Sources = {
   photo?: Buffer;
@@ -208,9 +215,9 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   const maxVariants = options.limits?.maxVariants ?? 8;
   const dailyBudget = options.limits?.dailyBudgetUsd ?? 5;
   const looks = new Map(options.looks.map((look) => [look.id, look]));
+  const lookPreviews = new Map<string, Promise<Buffer>>();
   const report = options.onError ?? ((error: unknown) => console.error("[image-studio]", error));
   const imageSlots = limiter(PARALLEL_IMAGES);
-  const budgetLock = limiter(1);
 
   const config: Omit<StudioConfig, "sessions"> = {
     contractVersion: CONTRACT_VERSION,
@@ -231,6 +238,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 
   const jobKey = (tenant: string, jobId: string) => `${tenant}/jobs/${jobId}`;
   const assetKey = (tenant: string, assetId: string) => `${tenant}/assets/${assetId}`;
+  const previewKey = (tenant: string, assetId: string, width: PreviewWidth) => `${tenant}/previews/${assetId}-${width}`;
   /** Wünsche, die zu einem Bild geführt haben. Die Kontrolle darf sie nicht als Fehler melden. */
   const wishesKey = (tenant: string, assetId: string) => `${tenant}/wishes/${assetId}`;
   /** Herkunft, Befund und Kulisse eines Bildes. Was daraus entsteht, übernimmt sie. */
@@ -245,6 +253,31 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     if (!asset) throw new StudioError("not-found");
     return asset;
   }
+  const renderPreview = async (original: Uint8Array, width: PreviewWidth): Promise<StudioImage> => ({
+    bytes: await preview(original, width),
+    contentType: "image/webp",
+  });
+  /** Schlägt das fehl, wird die Vorschau beim nächsten Mal eben neu berechnet. */
+  const keepPreview = (tenant: string, assetId: string, width: PreviewWidth, { bytes, contentType }: StudioImage) =>
+    storage.put(previewKey(tenant, assetId, width), bytes, contentType).catch(report);
+
+  /** Vorschauen entstehen einmal und liegen dann fertig da. Das Original ist oft mehrere MB groß. */
+  async function loadPreview(tenant: string, assetId: string, width: PreviewWidth): Promise<StudioImage> {
+    const known = await storage.get(previewKey(tenant, assetId, width));
+    if (known) return known;
+    const image = await renderPreview((await loadAsset(tenant, assetId)).bytes, width);
+    const keeping = keepPreview(tenant, assetId, width, image);
+    options.waitUntil?.(keeping);
+    return image;
+  }
+  /** Der Browser zeigt nur Vorschauen. Zu einem neuen Bild liegen sie schon bereit, wenn er danach fragt. */
+  async function storeImage(tenant: string, assetId: string, image: Buffer): Promise<void> {
+    await Promise.all([
+      storage.put(assetKey(tenant, assetId), image, "image/png"),
+      ...PREVIEW_WIDTHS.map(async (width) => keepPreview(tenant, assetId, width, await renderPreview(image, width))),
+    ]);
+  }
+
   const saveJob = (tenant: string, job: ImagesJob) =>
     writeJson(jobKey(tenant, job.id), { updatedAt: Date.now(), job } satisfies StoredJob);
 
@@ -271,15 +304,28 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     return error instanceof Error && error.name === "TimeoutError" ? "timeout" : "internal";
   };
 
-  /** Reserviert Kosten, bevor ein Modell aufgerufen wird. */
-  function reserveBudget(tenant: string, amount: number): Promise<void> {
-    if (amount === 0) return Promise.resolve();
-    return budgetLock(async () => {
-      const key = `${tenant}/budget/${new Date().toISOString().slice(0, 10)}`;
-      const spent = (await readJson<{ usd: number }>(key))?.usd ?? 0;
-      if (spent + amount > dailyBudget) throw new StudioError("budget-exceeded");
-      await writeJson(key, { usd: spent + amount });
+  /** Bucht auf das Tagesbudget. Liefert je Buchung, ob sie noch hineinpasst, Rückbuchungen passen immer. */
+  const book = bundled(async (entries: { key: string; usd: number }[]) => {
+    const spent = new Map<string, number>();
+    for (const { key } of entries) {
+      if (!spent.has(key)) spent.set(key, (await readJson<{ usd: number }>(key))?.usd ?? 0);
+    }
+    const fits = entries.map(({ key, usd }) => {
+      const sum = spent.get(key)! + usd;
+      if (usd > 0 && sum > dailyBudget) return false;
+      spent.set(key, sum);
+      return true;
     });
+    await Promise.all([...spent].map(([key, usd]) => writeJson(key, { usd })));
+    return fits;
+  });
+
+  /** Reserviert Kosten, bevor ein Modell aufgerufen wird. Die Rückgabe bucht sie wieder zurück. */
+  async function reserveBudget(tenant: string, usd: number): Promise<() => Promise<unknown>> {
+    if (usd === 0) return () => Promise.resolve();
+    const key = `${tenant}/budget/${new Date().toISOString().slice(0, 10)}`;
+    if (!(await book({ key, usd }))) throw new StudioError("budget-exceeded");
+    return () => book({ key, usd: -usd });
   }
 
   // ------------------------------------------------------------------ Uploads
@@ -322,17 +368,19 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   async function startImages(tenant: string, tenantId: string, input: ImagesRequest): Promise<ImagesJob> {
     const body = checkRequest(input);
 
+    let step: VariantStep = "generating";
     // Den Rahmen prüfen, bevor ein Auftrag entsteht: ungültige Zuschnitte werden abgelehnt, nicht bezahlt
     if (body.task === "crop") {
       const asset = await loadAsset(tenant, body.baseAssetId!);
-      await planCrop(asset.bytes, body.crop!, body.aspectRatio);
+      const plan = await planCrop(asset.bytes, body.crop!, body.aspectRatio);
+      if (!plan.extended) step = "cropping";
     }
 
     // Der Schlüssel ist die Job-ID. Ein zweiter Klick bekommt denselben Job.
     const job: ImagesJob = {
       id: body.idempotencyKey,
       status: "running",
-      variants: body.texts.map((text, index) => ({ index, text, status: "running", step: "generating" })),
+      variants: body.texts.map((text, index) => ({ index, text, status: "running", step })),
     };
     const stored = { updatedAt: Date.now(), job } satisfies StoredJob;
     const created = await storage.putIfAbsent(jobKey(tenant, job.id), toJson(stored), "application/json");
@@ -401,51 +449,113 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   }
 
   async function runImages(tenant: string, tenantId: string, job: ImagesJob, body: ImagesRequest) {
-    // Alle Varianten teilen einen Datensatz, deshalb nacheinander schreiben
-    const writes = limiter(1);
-    const update = (variant: Variant, change: Partial<Variant>) => {
-      Object.assign(variant, change);
-      return writes(() => saveJob(tenant, job));
-    };
+    const isOpen = (variant: Variant) => variant.status === "running";
+    // Alle Bilder teilen einen Datensatz, jeder Schreibvorgang enthält den Stand von allen
+    const interval = storage.writeIntervalMs ?? 0;
+    const save = paced(() => saveJob(tenant, job), interval);
+    // Die Frist zählt ab dem letzten Stand, und der Auftrag kann schon Minuten in der Warteschlange gelegen haben.
+    // Deshalb einmal melden, dass es losgeht, mit Abstand zum Anlegen
+    void delay(interval)
+      .then(() => (job.variants.some(isOpen) ? save() : undefined))
+      .catch(report);
+
     const loading = loadSources(tenant, body);
     // Sind alle Bilder schon fertig, wartet niemand darauf. Ein Fehler darf dann nicht den Prozess beenden
     loading.catch(() => {});
 
-    // Nach einem Neustart des Workers fehlen nur noch die offenen Bilder
-    const open = job.variants.filter((variant) => variant.status === "running");
     await Promise.all(
-      open.map(async (variant) => {
+      // Nach einem Neustart des Workers fehlen nur noch die offenen Bilder
+      job.variants.filter(isOpen).map(async (variant) => {
         const meter = createMeter();
+        // Ein Zwischenstand darf ein bezahltes Bild weder aufhalten noch scheitern lassen
+        const progress: Progress = (change) => {
+          Object.assign(variant, change);
+          save().catch(report);
+        };
+        // Nach einem Neustart des Workers steht hier noch der Stand des abgebrochenen Versuchs
+        Object.assign(variant, { step: variant.step === "cropping" ? "cropping" : "generating", previewAssetId: undefined });
+        let outcome: Partial<Variant>;
         try {
           const { earlier, ...shared } = await loading;
           const sources = { ...shared, wishes: [...earlier, variant.text].filter(Boolean) };
-          const result = await imageSlots(() =>
-            createImage(tenant, body, sources, variant, meter, (change) => update(variant, change)),
-          );
-          await update(variant, { status: "done", step: undefined, result });
+          outcome = {
+            status: "done",
+            result: await imageSlots(() => createImage(tenant, body, sources, variant, meter, progress)),
+          };
         } catch (error) {
-          await update(variant, { status: "failed", step: undefined, error: codeOf(error) });
+          outcome = { status: "failed", error: codeOf(error) };
         }
-        if (meter.modelCalls === 0 || !options.onUsage) return;
-        try {
-          await options.onUsage({
-            tenantId,
-            jobId: job.id,
-            index: variant.index,
-            task: body.task,
-            model: model.name,
-            ok: variant.status === "done",
-            modelCalls: meter.modelCalls,
-            costUsd: meter.modelCalls * model.costPerImageUsd,
-            tokens: meter.tokens,
-          });
-        } catch (error) {
-          report(error);
+        Object.assign(variant, outcome, { step: undefined });
+        if (job.variants.some(isOpen)) {
+          save().catch(report);
+        } else {
+          // Das letzte Bild schließt den Auftrag ab. Erst dieser Stand muss wirklich ankommen
+          job.status = job.variants.some(({ status }) => status === "done") ? "done" : "failed";
+          await save();
         }
+        await reportUsage(tenantId, job.id, body.task, variant, meter);
       }),
     );
-    job.status = job.variants.some((variant) => variant.status === "done") ? "done" : "failed";
-    await writes(() => saveJob(tenant, job));
+  }
+
+  async function reportUsage(tenantId: string, jobId: string, task: ImagesRequest["task"], variant: Variant, meter: Meter) {
+    if (meter.modelCalls === 0 || !options.onUsage) return;
+    try {
+      await options.onUsage({
+        tenantId,
+        jobId,
+        index: variant.index,
+        task,
+        model: model.name,
+        ok: variant.status === "done",
+        modelCalls: meter.modelCalls,
+        costUsd: meter.billedCalls * model.costPerImageUsd,
+        tokens: meter.tokens,
+      });
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  /** Ruft das Bildmodell auf und rechnet den Aufruf ab. */
+  async function generate(tenant: string, meter: Meter, input: Omit<GenerateInput, "onTokens">): Promise<Buffer> {
+    const refund = await reserveBudget(tenant, model.costPerImageUsd);
+    meter.modelCalls++;
+    try {
+      const image = await model.generate({ ...input, onTokens: meter.add });
+      meter.billedCalls++;
+      return image;
+    } catch (error) {
+      const refused = error instanceof StudioError && (error.code === "busy" || error.code === "internal");
+      if (refused) await refund().catch(report);
+      else meter.billedCalls++;
+      throw error;
+    }
+  }
+
+  /**
+   * Lässt ein Bild prüfen und legt es währenddessen schon ab. Der Nutzer sieht es so, bevor die Kontrolle fertig ist.
+   * Wird korrigiert, bleibt das erste stehen, bis feststeht, welches besser ist.
+   */
+  async function examine(
+    tenant: string,
+    body: ImagesRequest,
+    sources: Sources,
+    image: Buffer,
+    variant: Variant,
+    meter: Meter,
+    progress: Progress,
+    extension?: ReviewExtension,
+  ): Promise<Candidate> {
+    if (!sources.photo || !model.review) return { image };
+    const assetId = randomUUID();
+    const [review] = await Promise.all([
+      reviewImage(sources, image, body, meter, extension),
+      storeImage(tenant, assetId, image).then(() =>
+        progress({ step: "checking", previewAssetId: variant.previewAssetId ?? assetId }),
+      ),
+    ]);
+    return { image, assetId, review };
   }
 
   async function createImage(
@@ -454,15 +564,12 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     sources: Sources,
     variant: Variant,
     meter: Meter,
-    update: (change: Partial<Variant>) => Promise<unknown>,
+    progress: Progress,
   ): Promise<StudioResult> {
-    if (body.task === "crop") return createCrop(tenant, body, sources, meter, update);
+    if (body.task === "crop") return createCrop(tenant, body, sources, variant, meter, progress);
     const { photo, base, setting, meta } = sources;
     const attempt = async (rejected?: Review) => {
-      await reserveBudget(tenant, model.costPerImageUsd);
-      meter.modelCalls++;
-      const image = await model.generate({
-        onTokens: meter.add,
+      const image = await generate(tenant, meter, {
         images: photo ? [photo, base] : [base],
         prompt: buildPrompt({
           task: body.task,
@@ -473,15 +580,14 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
         }),
         aspectRatio: body.aspectRatio,
       });
-      await update({ step: "checking" });
-      return { image, review: await reviewImage(sources, image, body, meter) };
+      return examine(tenant, body, sources, image, variant, meter, progress);
     };
 
     let best = await attempt();
     // Was schon am Ausgangsbild bemängelt wurde, findet die Kontrolle in allem wieder, was daraus entsteht. Dann
     // kostete jede Variante doppelt. Der Nutzer kennt den Befund und entscheidet selbst, ob er ein weiteres Bild will
     if (best.review && problems(best.review) > 0 && problems(meta?.review) === 0) {
-      await update({ step: "correcting" });
+      progress({ step: "correcting" });
       // Scheitert der zweite Versuch, ist das erste Bild mit Hinweis besser als gar keins
       const second = await attempt(best.review).catch((error: unknown) => {
         codeOf(error);
@@ -491,9 +597,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     }
 
     return storeResult(tenant, body, sources, {
-      image: best.image,
+      ...best,
       origin: model.demo ? "placeholder" : photo ? "ai-product" : "ai-full",
-      review: best.review,
     });
   }
 
@@ -506,17 +611,18 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     tenant: string,
     body: ImagesRequest,
     sources: Sources,
+    variant: Variant,
     meter: Meter,
-    update: (change: Partial<Variant>) => Promise<unknown>,
+    progress: Progress,
   ): Promise<StudioResult> {
     const { photo, base, meta } = sources;
     const plan = await planCrop(base, body.crop!, body.aspectRatio);
 
-    if (!plan.extended) {
-      // Weg A: reines Zuschneiden kostet nichts und ruft kein Modell auf
-      await update({ step: "cropping" });
+    // Im Bild oder mit einfarbigem Rand geht es ohne Modell. Das kostet nichts
+    const plain = plan.extended ? await extendPlain(base, plan) : await cropBytes(base, plan);
+    if (plain) {
       return storeResult(tenant, body, sources, {
-        image: await cropBytes(base, plan),
+        image: plain,
         origin: meta?.origin ?? (photo ? "ai-product" : "ai-full"),
         review: meta?.review,
       });
@@ -525,29 +631,22 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     // Was schon am Ausgangsbild bemängelt wurde, sitzt im unveränderten Originalteil. Eine Korrektur hilft dort nicht
     const known = meta?.review ?? { added: [], missing: [] };
     const canvas = await buildCanvas(base, plan);
-    // Das Modell bekommt die Fläche als WebP, wie auch alle anderen Eingabebilder. Verlustfrei:
-    // schon quality 92 verschiebt sattige Flächen stark, und der Übergang wird gegen das Original gemessen
-    const canvasForModel = await sharp(canvas).webp({ lossless: true }).toBuffer();
     const seamFailed = (candidate: { deviation: number }) => !(candidate.deviation <= TRANSITION_TOLERANCE);
-    const attempt = async (rejected?: Review, seam?: boolean) => {
-      await reserveBudget(tenant, model.costPerImageUsd);
-      meter.modelCalls++;
-      const image = await model.generate({
-        onTokens: meter.add,
-        images: photo ? [photo, canvasForModel] : [canvasForModel],
+    const attempt = async (rejected?: Review, seam?: boolean): Promise<Candidate & { deviation: number }> => {
+      const answer = await generate(tenant, meter, {
+        images: photo ? [photo, canvas] : [canvas],
         prompt: buildExtendPrompt({ hasPhoto: photo !== undefined, seams: plan.seams, rejected, seam }),
         aspectRatio: body.aspectRatio,
         extend: { part: plan.part, seams: plan.seams },
       });
-      const composed = await composeExtended(image, base, plan);
+      const { image, deviation } = await composeExtended(answer, base, plan);
       // Mit sichtbarer Naht wird das Bild ohnehin verworfen, die Kontrolle wäre umsonst bezahlt
-      if (seamFailed(composed)) return { ...composed, review: undefined };
-      await update({ step: "checking" });
-      const review = await reviewImage(sources, composed.image, body, meter, {
+      if (seamFailed({ deviation })) return { image, deviation };
+      const { review, ...candidate } = await examine(tenant, body, sources, image, variant, meter, progress, {
         seams: plan.seams,
         known: [...known.added, ...known.missing],
       });
-      return { ...composed, review: review && newInMargin(review, known) };
+      return { ...candidate, deviation, review: review && newInMargin(review, known) };
     };
 
     const score = (candidate: { deviation: number; review?: Review }) =>
@@ -555,7 +654,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 
     let best = await attempt();
     if (seamFailed(best) || problems(best.review) > 0) {
-      await update({ step: "correcting" });
+      progress({ step: "correcting" });
       // Scheitert der zweite Versuch, ist das erste Bild mit Hinweis besser als gar keins
       const second = await attempt(best.review, seamFailed(best)).catch((error: unknown) => {
         codeOf(error);
@@ -573,29 +672,26 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
 
     return storeResult(tenant, body, sources, {
       image: best.image,
+      assetId: best.assetId,
       origin: model.demo ? "placeholder" : photo ? "ai-product" : "ai-full",
       review: { added: [...known.added, ...(best.review?.added ?? [])], missing: known.missing },
       extended: true,
     });
   }
 
-  /** Legt das Ergebnis als Asset an und merkt sich Wünsche, Herkunft, Befund und Kulisse für alles, was daraus entsteht. */
+  /** Legt das Ergebnis ab und merkt sich Wünsche, Herkunft, Befund und Kulisse für alles, was daraus entsteht. */
   async function storeResult(
     tenant: string,
     body: ImagesRequest,
     { setting, wishes }: Sources,
-    options: { image: Buffer; origin: StudioResult["origin"]; review?: Review; extended?: boolean },
+    { image, review, ...options }: Candidate & { origin: StudioResult["origin"]; extended?: boolean },
   ): Promise<StudioResult> {
-    const { width, height } = await sharp(options.image).metadata();
-    const assetId = randomUUID();
+    const { width, height } = await sharp(image).metadata();
+    const assetId = options.assetId ?? randomUUID();
     await Promise.all([
-      storage.put(assetKey(tenant, assetId), options.image, "image/png"),
+      options.assetId ? undefined : storeImage(tenant, assetId, image),
       writeJson(wishesKey(tenant, assetId), wishes),
-      writeJson(metaKey(tenant, assetId), {
-        origin: options.origin,
-        review: options.review,
-        setting,
-      } satisfies ResultMeta),
+      writeJson(metaKey(tenant, assetId), { origin: options.origin, review, setting } satisfies ResultMeta),
     ]);
     return {
       assetId,
@@ -604,7 +700,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       height,
       mimeType: "image/png",
       origin: options.origin,
-      ...(options.review && problems(options.review) > 0 ? { review: options.review } : {}),
+      ...(review && problems(review) > 0 ? { review } : {}),
       recipe: {
         task: body.task,
         ...setting,
@@ -759,7 +855,9 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       async look(lookId) {
         const look = looks.get(lookId);
         if (!look) throw new StudioError("not-found");
-        return { bytes: await preview(look.setImage, 768), contentType: "image/webp" };
+        let bytes = lookPreviews.get(lookId);
+        if (!bytes) lookPreviews.set(lookId, (bytes = preview(look.setImage, 768)));
+        return { bytes: await bytes, contentType: "image/webp" };
       },
       createUpload: (request) => createUpload(tenant, request),
       startImages: (request) => startImages(tenant, tenantId, request),
@@ -768,8 +866,8 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
       sessions: async (query = {}) => listSessions(tenant, tenantId, query),
       saveSession: async (sessionId, session) => saveSession(tenantId, checkId(sessionId), session),
       async asset(assetId, width) {
-        const asset = await loadAsset(tenant, checkId(assetId));
-        return width === undefined ? asset : { bytes: await preview(asset.bytes, width), contentType: "image/webp" };
+        checkId(assetId);
+        return width === undefined ? loadAsset(tenant, assetId) : loadPreview(tenant, assetId, width);
       },
     };
   }
@@ -837,12 +935,13 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   };
 }
 
-type Meter = { modelCalls: number; tokens: TokenUsage; add: (tokens: TokenUsage) => void };
+type Meter = { modelCalls: number; billedCalls: number; tokens: TokenUsage; add: (tokens: TokenUsage) => void };
 
 function createMeter(): Meter {
   const tokens: TokenUsage = { input: 0, output: 0 };
   return {
     modelCalls: 0,
+    billedCalls: 0,
     tokens,
     add: ({ input, output }) => {
       tokens.input += input;
@@ -933,3 +1032,52 @@ function limiter(size: number) {
     }
   };
 }
+
+/** Sammelt Aufrufe, die gleichzeitig kommen oder während der vorige Durchgang noch läuft, und erledigt sie gemeinsam. */
+function bundled<T, R>(work: (items: T[]) => Promise<R[]>): (item: T) => Promise<R> {
+  let waiting: { item: T; resolve: (result: R) => void; reject: (error: unknown) => void }[] = [];
+  let running = false;
+  async function drain() {
+    running = true;
+    await delay(0);
+    while (waiting.length > 0) {
+      const batch = waiting;
+      waiting = [];
+      try {
+        const results = await work(batch.map(({ item }) => item));
+        batch.forEach(({ resolve }, i) => resolve(results[i]!));
+      } catch (error) {
+        for (const { reject } of batch) reject(error);
+      }
+    }
+    running = false;
+  }
+  return (item) =>
+    new Promise((resolve, reject) => {
+      waiting.push({ item, resolve, reject });
+      if (!running) void drain();
+    });
+}
+
+/**
+ * Schreibt nacheinander und mit Abstand. Was in der Zwischenzeit dazukommt, geht gemeinsam in den nächsten Durchgang,
+ * `write` muss deshalb immer den neuesten Stand schreiben.
+ */
+function paced(write: () => Promise<void>, intervalMs: number): () => Promise<void> {
+  let last = Promise.resolve();
+  let earliest = 0;
+  let next: Promise<void> | undefined;
+  return () =>
+    (next ??= last
+      .then(() => delay(earliest - Date.now()))
+      .then(() => {
+        next = undefined;
+        earliest = Date.now() + intervalMs;
+        const writing = write();
+        // Ein Fehlschlag geht an alle, die darauf warten, und hält den nächsten Durchgang nicht auf
+        last = writing.catch(() => {});
+        return writing;
+      }));
+}
+
+const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, Math.max(0, ms)));

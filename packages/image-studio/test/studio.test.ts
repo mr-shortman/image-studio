@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ImagesJob, ImagesRequest, Review, UploadTicket } from "../src/contract/index.js";
+import { PREVIEW_WIDTHS, type ImagesJob, type ImagesRequest, type Review, type UploadTicket } from "../src/contract/index.js";
 import {
   createImageStudio,
   defaultLooks,
@@ -17,6 +17,8 @@ import {
   type ImagesTask,
   type ImageUsage,
   type ReviewInput,
+  StudioError,
+  type StudioStorage,
 } from "../src/server/index.js";
 
 const BASE = "http://localhost/api/studio";
@@ -98,6 +100,34 @@ async function run(studio: ImageStudioHandler, body: Record<string, unknown>): P
     job = (await (await call(studio, "GET", `/jobs/${job.id}`)).json()) as ImagesJob;
   }
   return job;
+}
+
+/** Speicher, der mitschreibt, worauf zugegriffen wurde: "get assets", "put jobs" … */
+function watchedStorage() {
+  const inner = fileStorage({ directory });
+  const calls: string[] = [];
+  const note = (method: string, key: string) => void calls.push(`${method} ${key.split("/")[1]}`);
+  const storage: StudioStorage = {
+    get: (key) => (note("get", key), inner.get(key)),
+    put: (key, ...rest) => (note("put", key), inner.put(key, ...rest)),
+    putIfAbsent: (key, ...rest) => (note("new", key), inner.putIfAbsent(key, ...rest)),
+  };
+  return { storage, calls, count: (call: string) => calls.filter((other) => other === call).length };
+}
+
+/** Wartet auf einen Stand des ersten Bildes. */
+const until = (studio: ImageStudioHandler, jobId: string, reached: (variant: ImagesJob["variants"][number]) => boolean) =>
+  vi.waitFor(async () => {
+    const variant = (await studio.as({ tenantId: "a" }).job(jobId)).variants[0]!;
+    expect(reached(variant)).toBe(true);
+    return variant;
+  });
+
+/** Hält etwas an, bis der Test es weiterlaufen lässt. */
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { open, opened };
 }
 
 beforeEach(async () => {
@@ -323,6 +353,107 @@ describe("Ablauf", () => {
   });
 });
 
+describe("Zeigen vor der Kontrolle", () => {
+  const begin = async (studio: ImageStudioHandler) => {
+    const photoAssetId = await upload(studio, await picture("red"));
+    return ((await (await start(studio, { photoAssetId })).json()) as ImagesJob).id;
+  };
+  const isDone = ({ status }: { status: string }) => status === "done";
+
+  it("nennt das Bild schon, während es geprüft wird, und legt es nicht zweimal ab", async () => {
+    const check = gate();
+    const { storage, count } = watchedStorage();
+    const studio = setup({ storage, model: { ...fakeModel().model, review: () => check.opened.then(() => CLEAN) } });
+    const id = await begin(studio);
+
+    const early = await until(studio, id, ({ previewAssetId }) => previewAssetId !== undefined);
+    expect(early).toMatchObject({ status: "running", step: "checking" });
+    expect((await studio.as({ tenantId: "a" }).asset(early.previewAssetId!, 480)).contentType).toBe("image/webp");
+
+    check.open();
+    expect((await until(studio, id, isDone)).result!.assetId).toBe(early.previewAssetId);
+    expect(count("put assets")).toBe(1);
+  });
+
+  it("lässt beim Korrigieren das erste Bild stehen und übergibt das bessere", async () => {
+    const second = gate();
+    const { model, generated } = fakeModel([STAND, CLEAN]);
+    const generate = model.generate.bind(model);
+    model.generate = async (input) => {
+      if (generated.length === 1) await second.opened;
+      return generate(input);
+    };
+    const studio = setup({ model });
+    const id = await begin(studio);
+    const first = (await until(studio, id, ({ step }) => step === "correcting")).previewAssetId;
+    second.open();
+    const { previewAssetId, result } = await until(studio, id, isDone);
+    expect(previewAssetId).toBe(first);
+    expect(result!.assetId).not.toBe(first);
+    expect(result!.review).toBeUndefined();
+  });
+
+  it("verliert kein Bild, wenn sich ein Zwischenstand nicht speichern lässt", async () => {
+    const refused = gate();
+    const { storage } = watchedStorage();
+    let first = true;
+    const studio = setup({
+      storage: {
+        ...storage,
+        async put(key, ...rest) {
+          if (!first || !key.includes("/jobs/")) return storage.put(key, ...rest);
+          first = false;
+          refused.open();
+          throw new Error("R2 PUT: 429");
+        },
+      },
+      model: { ...fakeModel().model, review: () => refused.opened.then(() => CLEAN) },
+    });
+    expect((await until(studio, await begin(studio), isDone)).result).toBeDefined();
+  });
+});
+
+describe("Speicherzugriffe", () => {
+  it("berechnet jede Vorschau einmal und liest danach nie wieder das Original", async () => {
+    const { storage, calls } = watchedStorage();
+    const later: Promise<unknown>[] = [];
+    const studio = setup({ storage, waitUntil: (work) => void later.push(work) });
+    const user = studio.as({ tenantId: "a" });
+    const photo = await upload(studio, await picture("red", 1600, 1200));
+    await user.asset(photo, 480);
+    await Promise.all(later);
+    calls.length = 0;
+    expect((await sharp((await user.asset(photo, 480)).bytes).metadata()).width).toBe(480);
+    expect(calls).toEqual(["get previews"]);
+
+    // Zu einem neuen Bild liegen alle Größen schon bereit, wenn der Auftrag fertig ist
+    const { assetId } = (await run(studio, { photoAssetId: photo })).variants[0]!.result!;
+    calls.length = 0;
+    for (const width of PREVIEW_WIDTHS) await user.asset(assetId, width);
+    expect(calls).toEqual(["get previews", "get previews", "get previews"]);
+    await expect(studio.as({ tenantId: "b" }).asset(assetId, 480)).rejects.toMatchObject({ code: "not-found" });
+  });
+
+  it("hält beim Schreiben den Abstand ein, den der Speicher verlangt", async () => {
+    const { storage, calls, count } = watchedStorage();
+    const times = new Map<string, number[]>();
+    const put: StudioStorage["put"] = (key, ...rest) => {
+      times.set(key, [...(times.get(key) ?? []), performance.now()]);
+      return storage.put(key, ...rest);
+    };
+    const { model } = fakeModel([], 0.01);
+    const studio = setup({ storage: { ...storage, put, writeIntervalMs: 200 }, model });
+    const photoAssetId = await upload(studio, await picture("red"));
+    calls.length = 0;
+    const body = { photoAssetId, task: "variants", baseAssetId: photoAssetId, texts: ["1", "2", "3", "4", "5", "6"] };
+    expect((await run(studio, body)).status).toBe("done");
+    expect(count("put budget")).toBe(1);
+    const writes = [...times].find(([key]) => key.includes("/jobs/"))![1];
+    expect(writes.length).toBeLessThanOrEqual(3);
+    for (const [i, time] of writes.slice(1).entries()) expect(time - writes[i]!).toBeGreaterThan(190);
+  });
+});
+
 describe("Ideen", () => {
   const ask = (studio: ImageStudioHandler, assetId: string, tenant = "a", kind = "variants") =>
     call(studio, "POST", "/ideas", { kind, assetId, locale: "de" }, tenant);
@@ -429,6 +560,28 @@ describe("API", () => {
     const job = await run(studio, { task: "variants", baseAssetId, texts: ["", "", "", ""] });
     expect(generated).toHaveLength(2);
     expect(job.variants.filter((variant) => variant.error === "budget-exceeded")).toHaveLength(2);
+  });
+
+  it("rechnet Aufrufe nicht ab, die der Anbieter abgelehnt hat", async () => {
+    const usages: ImageUsage[] = [];
+    const { model } = fakeModel([], 0.5);
+    let refuse = true;
+    const studio = setup({
+      model: { ...model, generate: (input) => (refuse ? Promise.reject(new StudioError("busy")) : model.generate(input)) },
+      limits: { dailyBudgetUsd: 1 },
+      onUsage: (usage) => void usages.push(usage),
+    });
+    const baseAssetId = await upload(studio, await picture("red"));
+    const body = { task: "variants", baseAssetId, texts: ["", "", ""] };
+    const failed = await run(studio, body);
+    expect(failed.variants.map(({ error }) => error)).toEqual(expect.arrayContaining(["busy"]));
+    await vi.waitFor(() => expect(usages.every(({ ok, modelCalls, costUsd }) => !ok && modelCalls === 1 && costUsd === 0)).toBe(true));
+
+    // Das Budget von zwei Bildern steht noch ganz zur Verfügung
+    refuse = false;
+    const job = await run(studio, body);
+    expect(job.variants.filter(({ status }) => status === "done")).toHaveLength(2);
+    expect(job.variants.filter(({ error }) => error === "budget-exceeded")).toHaveLength(1);
   });
 
   it("weist unvollständige und übergroße Aufträge ab", async () => {

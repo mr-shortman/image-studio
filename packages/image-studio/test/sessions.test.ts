@@ -183,6 +183,20 @@ describe("Durchläufe auf dem Server", () => {
     expect(statusOf((await database.getSession("a", late))!.state)).toBe("review");
   });
 
+  it("behält Ausgangsbild und Zwischenstand, damit Wiederholen nach dem Neuladen geht", async () => {
+    const database = postgresDatabase({ client });
+    const studio = setup({ database });
+    const id = randomUUID();
+    const change: Shot = {
+      ...runningShot(randomUUID()),
+      baseAssetId: randomUUID(),
+      variant: { status: "failed", error: "busy", previewAssetId: randomUUID() },
+    };
+    const state: SessionState = { ...EMPTY_STATE, step: 3, versions: [change], shots: [{ ...change, id: randomUUID() }] };
+    expect((await call(studio, "PUT", `/sessions/${id}`, write(state))).status).toBe(200);
+    expect((await database.getSession("a", id))!.state).toEqual(state);
+  });
+
   it("lehnt Unsinn ab, säubert Text und übernimmt keine fremden Adressen", async () => {
     const database = postgresDatabase({ client });
     const studio = setup({ database });
@@ -254,12 +268,14 @@ describe("Zuschnitte in Durchläufen", () => {
     expect(saved.variant!.result!.recipe).toEqual(shot.variant!.result!.recipe);
   });
 
-  it("wählt bei einem fertigen Zuschnitt das Ausgangsbild ab", () => {
+  it("wählt bei einem fertigen Zuschnitt und einer fertigen Korrektur das Ausgangsbild ab", () => {
     const jobId = randomUUID();
     const crop = { baseAssetId: "base", baseWidth: 1, baseHeight: 1, ratio: "4:3", frame } as const;
-    const state: SessionState = { ...EMPTY_STATE, selected: ["base", "other"], shots: [{ ...runningShot(jobId), crop }] };
-    const variants = [{ index: 0, text: "", status: "done", result: { assetId: "cropped" } as never }] as const;
-    expect(applyJob(state, { id: jobId, status: "done", variants: [...variants] }).selected).toEqual(["other", "cropped"]);
+    const variants = [{ index: 0, text: "", status: "done", result: { assetId: "neu" } as never }] as const;
+    for (const origin of [{ crop }, { baseAssetId: "base" }]) {
+      const state: SessionState = { ...EMPTY_STATE, selected: ["base", "other"], shots: [{ ...runningShot(jobId), ...origin }] };
+      expect(applyJob(state, { id: jobId, status: "done", variants: [...variants] }).selected).toEqual(["other", "neu"]);
+    }
   });
 });
 

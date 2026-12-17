@@ -9,7 +9,7 @@ export function VariantsStep() {
   const studio = useStudio();
   const { Actions, Button, CropDialog, Heading, Icon, Lightbox, ResultTile, Suggestions } =
     useStudioComponents();
-  const { text, state, approved, chosen, config, cost } = studio;
+  const { text, state, approved, chosen, config, cost, maxImages } = studio;
   const [large, setLarge] = useState<StudioResult | null>(null);
   const [cropTarget, setCropTarget] = useState<CropTarget | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -21,6 +21,7 @@ export function VariantsStep() {
   const started = state.shots.some((shot) => !isPlanned(shot));
   const unusedIdeas = studio.ideas.filter((idea) => !state.shots.some((shot) => shot.text === idea));
   const full = planned.length >= studio.maxVariants;
+  const tooMany = maxImages !== undefined && chosen.length > maxImages;
   const progress = progressOf(state.shots);
   const finding = studio.pendingIdeas > 0;
   const lead = finding ? text.findingIdeas : !started ? text.planLead : progress ? text.variantsProgress(progress.done, progress.total) : text.pickLead;
@@ -37,7 +38,7 @@ export function VariantsStep() {
     <>
       <div {...slot("body")}>
         <Heading title={started ? text.pickTitle : text.planTitle} lead={lead} />
-        <ul {...slot("grid")} ref={grid} style={{ "--_ratio": ratioOf(state.aspectRatio) } as CSSProperties}>
+        <ul {...slot("grid")} ref={grid} style={{ "--_ratio": ratioOf(approved.recipe.aspectRatio) } as CSSProperties}>
           <li {...slot("grid-item")}>
             <ResultTile
               result={approved}
@@ -78,7 +79,11 @@ export function VariantsStep() {
       </div>
       <Actions
         error={studio.error ? text.errors[studio.error] : undefined}
-        hint={cost(planned.length || studio.pendingIdeas) ?? (config!.demo ? text.demo : undefined)}
+        hint={
+          tooMany
+            ? text.pickFewer(maxImages)
+            : (cost(planned.length || studio.pendingIdeas) ?? (config!.demo ? text.demo : undefined))
+        }
         start={
           <Button tone="quiet" onClick={() => studio.goTo(2)}>
             {text.back}
@@ -99,7 +104,7 @@ export function VariantsStep() {
           <Button
             tone={planned.length > 0 || finding ? "plain" : "primary"}
             busy={studio.finishing}
-            disabled={chosen.length === 0}
+            disabled={chosen.length === 0 || tooMany}
             onClick={() => void studio.finish()}
           >
             {chosen.length === 0 ? text.pickFirst : text.takeOver(chosen.length)}
@@ -134,9 +139,9 @@ function progressOf(shots: readonly Shot[]): { done: number; total: number } | u
 }
 
 /** Was unter einem Bild zu sehen ist, solange es entsteht. */
-const sourceOf = (shot: Shot, approved: StudioResult) => shot.crop?.baseAssetId ?? approved.assetId;
+const sourceOf = (shot: Shot, approved: StudioResult) => shot.crop?.baseAssetId ?? shot.baseAssetId ?? approved.assetId;
 
-/** Eine Kachel von der Idee bis zum Bild. Das fertige Bild löst die Vorlage erst ab, wenn es geladen ist. */
+/** Eine Kachel von der Idee bis zum Bild. Ein neues Bild löst das vorige erst ab, wenn es geladen ist. */
 function ShotTile(props: {
   shot: Shot;
   autoFocus: boolean;
@@ -145,8 +150,9 @@ function ShotTile(props: {
 }) {
   const { text, approved, previewUrl } = useStudio();
   const { PendingTile, PlannedTile, ResultTile } = useStudioComponents();
-  const finished = props.shot.variant?.result;
-  const shot = useSettled(props.shot, finished && previewUrl(finished.assetId, 480));
+  const { result: finished, previewAssetId } = props.shot.variant ?? {};
+  const image = finished?.assetId ?? previewAssetId;
+  const shot = useSettled(props.shot, image && previewUrl(image, 480));
   const [pendingAtStart] = useState(!finished);
   const result = shot.variant?.result;
   if (result) {
@@ -154,7 +160,7 @@ function ShotTile(props: {
       <ResultTile
         result={result}
         label={shot.crop?.ratio ?? (shot.text || text.anyVariant)}
-        placeholder={pendingAtStart ? previewUrl(sourceOf(shot, approved!), 480) : undefined}
+        placeholder={pendingAtStart ? previewUrl(shot.variant?.previewAssetId ?? sourceOf(shot, approved!), 480) : undefined}
         onEnlarge={() => props.onEnlarge(result)}
         onCrop={() => props.onCrop(result)}
       />
@@ -173,9 +179,12 @@ export type ResultTileProps = {
 };
 export function ResultTile({ result, label, placeholder, onEnlarge, onCrop }: ResultTileProps) {
   const slot = useSlot();
-  const { text, state, toggle, previewUrl, describeReview } = useStudio();
-  const { Icon, Photo } = useStudioComponents();
+  const { text, state, submitting, toggle, previewUrl, describeReview, correctResult } = useStudio();
+  const { Button, Icon, Photo } = useStudioComponents();
   const selected = state.selected.includes(result.assetId);
+  // Einen Zuschnitt korrigiert man an seinem Ausgangsbild, eine Korrektur ist nur einmal nötig
+  const fixable =
+    result.recipe.task !== "crop" && !state.shots.some(({ baseAssetId }) => baseAssetId === result.assetId);
   // Großansicht und Zuschnitt zeigen das größere Bild. Es lädt schon, wenn der Zeiger auf die Kachel kommt
   const prepare = () => void preload(previewUrl(result.assetId, 1200));
   return (
@@ -225,6 +234,11 @@ export function ResultTile({ result, label, placeholder, onEnlarge, onCrop }: Re
           {text.reviewNotice} {describeReview(result.review)}
         </p>
       )}
+      {result.review && fixable && (
+        <Button {...slot("tile-fix")} disabled={submitting} onClick={() => void correctResult(result)}>
+          {text.fix}
+        </Button>
+      )}
     </div>
   );
 }
@@ -264,30 +278,34 @@ export type PendingTileProps = { shot: Shot };
 /** Entsteht gerade oder ist fehlgeschlagen. */
 export function PendingTile({ shot }: PendingTileProps) {
   const slot = useSlot();
-  const { text, approved, submitting, createShots, restartCrop, previewUrl } = useStudio();
-  const { Button, Icon, Status } = useStudioComponents();
+  const { text, approved, submitting, createShots, restartCorrection, restartCrop, previewUrl } = useStudio();
+  const { Button, Icon, Photo, Status } = useStudioComponents();
   const running = isRunning(shot);
+  /** Das Bild ist schon da, wird aber noch geprüft oder korrigiert. */
+  const early = running ? shot.variant?.previewAssetId : undefined;
   const label = shot.crop?.ratio ?? (shot.text || text.anyVariant);
+  const restart = () => (shot.crop ? restartCrop(shot) : shot.baseAssetId ? restartCorrection(shot) : createShots([shot]));
   return (
     <div
       {...slot("tile", "tile-pending")}
       // Ein Zuschnitt hat schon beim Entstehen sein eigenes Format, sonst spränge die Kachel am Ende
       style={shot.crop && ({ "--_ratio": ratioOf(shot.crop.ratio) } as CSSProperties)}
     >
-      <span {...slot("tile-frame", running && "working")}>
+      <span {...slot("tile-frame", running && !early && "working", early && "tile-checking")}>
         <img
           {...slot("tile-image", "waiting", !running && "waiting-still")}
           // Beim Zuschnitt steht das Ausgangsbild darunter, nicht das freigegebene Bild
           src={previewUrl(sourceOf(shot, approved!), 480)}
           alt=""
         />
+        {early && <Photo {...slot("tile-image", "revealed")} src={previewUrl(early, 480)} alt="" />}
         {running ? (
           <Status>{text.working[shot.variant?.step ?? "generating"]}</Status>
         ) : (
           <Button
             {...slot("tile-retry")}
             busy={submitting}
-            onClick={() => void (shot.crop ? restartCrop(shot) : createShots([shot]))}
+            onClick={() => void restart()}
           >
             <Icon name="retry" />
             {text.retry}

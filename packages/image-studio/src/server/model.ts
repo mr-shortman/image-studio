@@ -49,6 +49,10 @@ export type ImageModel = {
   demo?: boolean;
   /** Kosten pro Bild inklusive Kontrolle. */
   costPerImageUsd: number;
+  /**
+   * Erzeugt ein Bild. Ein `StudioError` mit "busy" oder "internal" heißt: Der Anbieter hat die Anfrage abgelehnt und
+   * nichts berechnet. Dann zählt der Aufruf nicht zu den Kosten.
+   */
   generate(input: GenerateInput): Promise<Buffer>;
   /** Vergleicht das Ergebnis mit dem Foto. Ohne diese Methode entfällt die Kontrolle. */
   review?(input: ReviewInput): Promise<Review>;

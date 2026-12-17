@@ -8,6 +8,7 @@ import {
   ImageStudio,
   StudioClientError,
   defaultComponents,
+  germanFormal,
   useImageStudio,
   useStudio,
   type ImageStudioProps,
@@ -15,6 +16,7 @@ import {
   type StudioClient,
 } from "../src/react/index.js";
 import { createApi } from "../src/react/api.js";
+import { preparePhoto } from "../src/react/photo.js";
 import { mergeText, strings } from "../src/react/strings.js";
 import { themeVariables } from "../src/react/theme.js";
 
@@ -85,6 +87,18 @@ test("Eigene Texte ersetzen nur, was angegeben ist", () => {
   expect(text.close).toBe("Schließen");
   expect(text.errors.busy).toBe("Besetzt");
   expect(text.errors.offline).toBe(strings.de.errors.offline);
+});
+
+test("Die Sie-Form ersetzt jeden Text, der sonst duzt", () => {
+  const informal = /\b(du|dich|dir|dein\w*)\b|\b(Wähle|Tippe|Passe|Beschreibe|Lade|Ändere|Versuche|Speichere|Nimm|Sag|geh|Überrasch)\b/i;
+  const all = (value: unknown): string[] => {
+    if (typeof value === "string") return [value];
+    // Texte mit einer Zahl darin: Einzahl und Mehrzahl
+    if (typeof value === "function") return [value(1), value(2)] as string[];
+    return Object.values(value as object).flatMap(all);
+  };
+  expect(all(strings.de).filter((text) => informal.test(text)).length).toBeGreaterThan(30);
+  expect(all(mergeText(strings.de, germanFormal)).filter((text) => informal.test(text))).toEqual([]);
 });
 
 test("Eigene Komponenten ersetzen die mitgelieferten und lesen den Zustand", async () => {
@@ -254,12 +268,21 @@ test("Zuschneiden startet einen Auftrag im offenen Durchlauf und zeigt ihn als e
   };
   await click("[part~=tile-corner]", "Zuschneiden");
   expect(studio.querySelector("[part~=crop-stage]")).not.toBeNull();
+  // Liegt das Studio selbst in einem Dialog, darf Escape nicht beide schließen
+  const host = vi.fn();
+  document.addEventListener("keydown", host);
+  const escape = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  escape();
+  expect(host).not.toHaveBeenCalled();
   await click("[part~=format]", "16:9");
   await click("[part~=dialog] [part~=button-primary]", "Zuschneiden");
 
   expect(bodies).toMatchObject([{ task: "crop", baseAssetId: "bild", aspectRatio: "16:9", sessionId: ID, texts: [""] }]);
   // Der Dialog ist zu, sein Inhalt blendet noch aus
   expect(studio.querySelector("dialog[open]")).toBeNull();
+  escape();
+  expect(host).toHaveBeenCalledOnce();
+  document.removeEventListener("keydown", host);
   expect(studio.querySelector("[part~=tile-pending] [part~=tile-label]")?.textContent).toBe("16:9");
 });
 
@@ -344,6 +367,177 @@ test("Geplante Varianten gelten nach einer Ablehnung wieder als geplant", async 
   expect(seen.studio.state.shots.map(({ variant }) => variant?.status)).toEqual(["running", "running"]);
   await jobs.reject();
   expect(seen.studio.state.shots).toEqual(shots);
+});
+
+const image = (assetId: string, change: Partial<StudioResult["recipe"]> = {}): StudioResult => ({
+  ...result,
+  assetId,
+  recipe: { ...result.recipe, ...change },
+});
+const done = (id: string, value: StudioResult, text = "") =>
+  ({ id, text, jobId: `job-${id}`, index: 0, variant: { status: "done", result: value } }) as const;
+const failed = { status: "failed", error: "busy" } as const;
+
+test("Ein gescheiterter zweiter Vorschlag wird als Vorschlag wiederholt, nicht als Änderung des ersten", async () => {
+  const second = { id: "v2", text: "", jobId: "j2", index: 0, variant: failed };
+  saveSession({ versions: [done("v1", image("a")), second], currentId: "v2", lookId: "hell" });
+  const jobs = holdJobs();
+  const { studio } = await render(<ImageStudio {...props} />);
+  await act(async () => studio.querySelector<HTMLButtonElement>("[part~=actions] [part~=button-primary]")!.click());
+  expect(jobs.bodies).toMatchObject([{ task: "proposal", lookId: "hell", texts: [""] }]);
+  // Darunter liegt die neue Kulisse, nicht das Bild des ersten Vorschlags
+  expect(studio.querySelector("[part~=heading-title]")?.textContent).toBe(strings.de.creatingTitle);
+  expect(studio.querySelector("[part~=stage-image]")?.getAttribute("src")).toBe("/api/looks/hell");
+});
+
+test("Eine Änderung an einer älteren Version bleibt auch beim Wiederholen bei dieser", async () => {
+  const versions = [done("v1", image("a", { aspectRatio: "4:5" })), done("v2", image("b"))];
+  saveSession({ versions, currentId: "v1" });
+  const jobs = holdJobs();
+  const seen = await renderHook();
+  await act(async () => void seen.studio.refine("heller"));
+  expect(jobs.bodies[0]).toMatchObject({ task: "refine", baseAssetId: "a", aspectRatio: "4:5" });
+  await jobs.accept();
+
+  const { versions: started } = seen.studio.state;
+  await act(async () => root.render(null));
+  saveSession({ versions: started.map((shot) => (shot.baseAssetId ? { ...shot, variant: failed } : shot)), currentId: started[2]!.id });
+  const again = await renderHook();
+  await act(async () => void again.studio.retryVersion());
+  expect(jobs.bodies[1]).toMatchObject({ task: "refine", baseAssetId: "a", aspectRatio: "4:5", texts: ["heller"] });
+});
+
+test("Bilder behalten ihr Format, auch wenn in Schritt 1 inzwischen ein anderes gewählt ist", async () => {
+  const shots = [{ id: "s1", text: "Nah" }];
+  saveSession({ step: 3, versions: [done("v1", image("a", { aspectRatio: "4:5" }))], approvedId: "v1", aspectRatio: "16:9", shots });
+  const jobs = holdJobs();
+  let seen!: Studio;
+  const Probe = () => {
+    seen = useStudio();
+    return null;
+  };
+  const { studio } = await render(<ImageStudio {...props} components={{ Stepper: Probe }} />);
+  const ratio = (part: string) => studio.querySelector<HTMLElement>(`[part~=${part}]`)!.style.getPropertyValue("--_ratio");
+  expect(ratio("grid")).toBe("0.8");
+  await act(async () => void seen.createShots(shots));
+  expect(jobs.bodies).toMatchObject([{ task: "variants", aspectRatio: "4:5" }]);
+  await jobs.accept();
+  await act(async () => seen.goTo(2));
+  expect(ratio("stage")).toBe("0.8");
+});
+
+test("Das Bild ist schon zu sehen, während es noch geprüft wird", async () => {
+  vi.stubGlobal("Image", class { onload?: () => void; set src(_: string) { queueMicrotask(() => this.onload?.()); } });
+  const version = { id: "v1", text: "", jobId: "j", index: 0, variant: { status: "running", step: "generating" } } as const;
+  saveSession({ versions: [version], lookId: "warm" });
+  let answer!: (response: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string) =>
+      String(url).includes("/jobs") ? new Promise<Response>((resolve) => (answer = resolve)) : Promise.resolve(Response.json(config)),
+    ),
+  );
+  const { studio } = await render(<ImageStudio {...props} />);
+  const shown = () => [...studio.querySelectorAll("[part~=stage-image]")].at(-1)!;
+  expect(shown().getAttribute("src")).toBe("/api/looks/warm");
+
+  const variant = { index: 0, text: "", status: "running", step: "checking", previewAssetId: "frueh" };
+  await act(async () => answer(Response.json({ id: "j", status: "running", variants: [variant] })));
+  expect(shown().getAttribute("src")).toBe("/api/assets/frueh?w=1200");
+  expect(shown().getAttribute("part")).not.toContain("waiting");
+  expect(studio.querySelector("[part~=status]")?.textContent).toBe(strings.de.working.checking);
+  expect(studio.querySelector("[part~=heading-lead]")?.textContent).toBe(strings.de.checkingLead);
+  // Weiter geht es erst mit dem fertigen Bild
+  expect(studio.querySelector("[part~=actions] [part~=button-primary]")).toBeNull();
+});
+
+test("Ein bemängeltes Bild lässt sich auch in Schritt 3 korrigieren und ersetzt das alte in der Auswahl", async () => {
+  const flagged = { ...image("b"), review: { added: ["Draht"], missing: [] } };
+  const crop = { ...image("c", { task: "crop" }), review: flagged.review };
+  const shots = [done("s1", flagged, "Nah"), done("s2", crop)];
+  saveSession({ step: 3, versions: [done("v1", image("a"))], approvedId: "v1", shots, selected: ["a", "b"] });
+  const bodies: Record<string, unknown>[] = [];
+  let answer!: (response: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (!String(url).includes("/jobs")) return Response.json(config);
+      if (init?.method !== "POST") return new Promise<Response>((resolve) => (answer = resolve));
+      bodies.push(JSON.parse(String(init.body)));
+      return Response.json({ id: "fix", status: "running", variants: [{ index: 0, text: "", status: "running" }] });
+    }),
+  );
+  let seen!: Studio;
+  const Probe = () => {
+    seen = useStudio();
+    return null;
+  };
+  const { studio } = await render(<ImageStudio {...props} components={{ Stepper: Probe }} />);
+  const fixes = () => studio.querySelectorAll<HTMLButtonElement>("[part~=tile-fix]");
+  // Am Zuschnitt fehlt der Button, korrigiert wird sein Ausgangsbild
+  expect(fixes()).toHaveLength(1);
+  await act(async () => fixes()[0]!.click());
+  expect(bodies).toMatchObject([{ task: "refine", baseAssetId: "b", texts: [strings.de.fixAdded("Draht")] }]);
+  expect(seen.state.shots.at(-1)).toMatchObject({ baseAssetId: "b", variant: { status: "running" } });
+  expect(fixes()).toHaveLength(0);
+
+  const variant = { index: 0, text: "", status: "done", result: image("neu") };
+  await act(async () => answer(Response.json({ id: "fix", status: "done", variants: [variant] })));
+  expect(seen.state.selected).toEqual(["a", "neu"]);
+  expect(seen.state.shots).toHaveLength(3);
+});
+
+test("Mehr Bilder, als der Host aufnehmen kann, lassen sich nicht übernehmen", async () => {
+  const shots = [done("s1", image("b")), done("s2", image("c"))];
+  saveSession({ step: 3, versions: [done("v1", image("a"))], approvedId: "v1", shots, selected: ["a", "b", "c"] });
+  const { studio } = await render(<ImageStudio {...props} maxImages={2} />);
+  const button = () => studio.querySelector<HTMLButtonElement>("[part~=actions] [part~=button-primary]")!;
+  const hint = () => studio.querySelector("[part~=actions-hint]")!.textContent;
+  expect([hint(), button().textContent, button().disabled]).toEqual(["Wähle höchstens 2 Bilder", "3 Bilder übernehmen", true]);
+  await act(async () => studio.querySelector<HTMLButtonElement>("button[part~=tile-frame]")!.click());
+  expect([hint(), button().textContent, button().disabled]).toEqual(["", "2 Bilder übernehmen", false]);
+});
+
+test("Fotos werden vor dem Hochladen verkleinert, nur unlesbare bleiben unverändert", async () => {
+  const close = vi.fn();
+  const size = { width: 4000, height: 3000, close };
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => size));
+  const drawn: number[][] = [];
+  let pixel = [20, 120, 220, 255];
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+    () =>
+      ({
+        fillRect() {},
+        drawImage: (_: unknown, ...box: number[]) => void drawn.push(box),
+        getImageData: () => ({ data: pixel }),
+      }) as never,
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done, type) => done(new Blob(["klein"], { type })));
+  const photo = new File(["x"], "foto.jpg", { type: "image/jpeg" });
+
+  expect(await (await preparePhoto(photo)).text()).toBe("klein");
+  expect(drawn).toEqual([[0, 0, 2048, 1536]]);
+  expect(close).toHaveBeenCalledOnce();
+
+  // Ein Browser, der zum Schutz der Privatsphäre Rauschen liefert, darf das Foto nicht verfälschen
+  pixel = [255, 255, 255, 255];
+  expect(await preparePhoto(photo)).toBe(photo);
+  pixel = [20, 120, 220, 255];
+
+  // Auch kleine werden umgerechnet, sonst behielten sie den Aufnahmeort. Vergrößert wird nicht
+  Object.assign(size, { width: 1200, height: 900 });
+  expect(await (await preparePhoto(photo)).text()).toBe("klein");
+  expect(drawn.at(-1)).toEqual([0, 0, 1200, 900]);
+  // HEIC nimmt der Server nicht an, lesen kann es mancher Browser trotzdem
+  expect((await preparePhoto(new File(["x"], "foto.heic", { type: "image/heic" }))).type).toBe("image/jpeg");
+
+  Object.assign(size, { width: 200, height: 900 });
+  await expect(preparePhoto(photo)).rejects.toMatchObject({ code: "image-too-small" });
+
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => Promise.reject(new Error("unlesbar"))));
+  expect(await preparePhoto(photo)).toBe(photo);
+  await expect(preparePhoto(new File(["x"], "foto.heic", { type: "image/heic" }))).rejects.toMatchObject({ code: "unsupported-image" });
+  vi.restoreAllMocks();
 });
 
 /** Beantwortet POST /ideas erst auf Zuruf. */

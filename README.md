@@ -64,6 +64,9 @@ export const PUT = studio.fetch;
 - Die Beispiele lassen jeden zu (`authorize`) und lauschen deshalb nur auf `localhost`.
 - Eigene Stimmungen: `looks` um `{ id, version, label, setImage }` ergänzen. `setImage` ist das Bild einer leeren Kulisse.
 - Nutzer können in Schritt 1 auch ein eigenes Bild als Hintergrund hochladen. `features={{ ownBackground: false }}` schaltet das ab.
+- Fotos rechnet der Browser vor dem Hochladen um: höchstens 2048 px, ohne Metadaten wie den Aufnahmeort.
+- Ein eigener Speicher (`StudioStorage`) braucht drei Methoden. Verträgt er wie R2 nur wenige Schreibvorgänge unter demselben Schlüssel,
+  nennt er den Mindestabstand in `writeIntervalMs`.
 
 ### Über tRPC und mit eigenem Worker
 
@@ -84,7 +87,8 @@ await studio.run(task);                     // im Worker
 `imagesSchema`, `ideasSchema`, `uploadSchema` und `sessionSchema` sind Zod-Schemas für die Eingaben. Im Browser bekommt `endpoint`
 statt einer Adresse einen `StudioClient`. Fehler meldet er als `StudioClientError` mit demselben `code`.
 Nur die Bilder brauchen weiter eine GET-Adresse (`lookUrl`, `previewUrl` und `${basePath}/assets/:id`), z. B. mit
-`studio.as(user).asset(id, width)`.
+`studio.as(user).asset(id, width)`. Sie ändern sich nie: `Cache-Control: private, max-age=31536000, immutable` ohne `Vary: Cookie`,
+sonst lädt der Browser sie nach jeder Erneuerung der Sitzung neu.
 
 Die Ideen passend zum Bild (`ideas`) fragt der Server direkt, auch mit `enqueue`. Der Prozess hinter der Procedure braucht
 dafür den Gemini-Schlüssel. Lässt der `StudioClient` die Funktion weg, gelten die festen Ideen.
@@ -125,19 +129,24 @@ Von wenig nach viel. Alles lässt sich kombinieren, und `pnpm dev` zeigt jede St
 ```tsx
 <ImageStudio
   theme={{ accent: "var(--primary)", radius: "4px", radiusControl: "4px", space: "3px", colorScheme: "light" }}
-  text={{ photoTitle: "Welches Produkt möchten Sie zeigen?", errors: { busy: "Bitte gleich noch einmal." } }}
+  text={{ photoTitle: "Welches Gesteck möchtest du zeigen?", errors: { busy: "Bitte gleich noch einmal." } }}
   features={{ variants: false, withoutPhoto: false, wish: false, ownBackground: false }}
   aspectRatios={["4:5", "1:1"]}
+  maxImages={3}
 />
 ```
 
 - Alle Werte stehen in [theme.ts](packages/image-studio/src/react/theme.ts). Im CSS der App heißen sie `--is-accent`, `--is-radius-control` usw.
 - Ohne `colorScheme` folgen Hell und Dunkel dem `color-scheme` der App. Schaltet sie nur eine Klasse um, `colorScheme` mitgeben.
 - Alle Texte stehen in [strings.ts](packages/image-studio/src/react/strings.ts). `locale` bleibt `"de"` oder `"en"` und bestimmt auch die Sprache der Bildkontrolle.
+- Die deutschen Texte duzen. Für die Sie-Form gibt es fertige: `import { germanFormal }` und `text={germanFormal}`.
 - Ohne `variants` wird das Bild aus Schritt 2 direkt übernommen.
+- `maxImages` sagt, für wie viele Bilder der Host noch Platz hat. Sind mehr ausgewählt, lassen sie sich nicht übernehmen.
 - Vorschläge für den besonderen Wunsch und für Varianten macht ein kleines Modell passend zum Bild (`ideasModel` in `gemini()`). Wer
   `text.wishIdeas` oder `text.variantIdeas` angibt, bekommt genau diese, und das Modell wird nicht gefragt. `wishIdeas: []` schaltet sie ab.
 - Hinweise während der Wartezeit stehen in `text.waitingTips`, die angekündigte Dauer in `text.creatingLead`. Den Bereich ersetzt `components.Waiting`.
+- In einem eigenen Dialog: den Rahmen mit `::part(root) { border: 0 }` und `theme.radiusFrame: "0"` entfernen, nicht mit `borderWidth`, das gilt für
+  alle Linien. Escape in einem Dialog des Studios erreicht den Host nicht, er kann seinen eigenen also einfach damit schließen.
 - Das Studio füllt eine vorgegebene Höhe aus, z. B. `style={{ height: "100%" }}`. Passt ein Schritt nicht hinein, scrollt nur sein Inhalt,
   die Hauptaktion bleibt stehen. Die Mindesthöhe regelt `theme.minHeight`, die größte Höhe der Bilder `theme.stageHeight`.
 

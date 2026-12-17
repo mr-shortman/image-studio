@@ -18,6 +18,9 @@ export type GeminiOptions = {
 
 const API = "https://generativelanguage.googleapis.com/v1beta";
 const TIMEOUT_MS = 120_000;
+/** Überlastung und kurze Störungen bei Google. Solche Anfragen werden nicht berechnet, ein neuer Versuch lohnt sich. */
+const TRANSIENT = [429, 500, 502, 503, 504];
+const RETRY_MS = [2_000, 8_000];
 /** Gemessen am 15.12.2026: Bild, Eingabe, Denk-Tokens und eine Kontrolle. */
 const COST = { "1K": 0.053, "2K": 0.07 };
 
@@ -74,25 +77,32 @@ export function gemini(options: GeminiOptions): ImageModel {
   const apiKey = options.apiKey;
   const readKey = typeof apiKey === "function" ? apiKey : () => apiKey;
 
-  async function post<T>(path: string, body: unknown): Promise<T> {
+  /** Schickt die Anfrage, bei Überlastung und Störungen mit etwas Abstand noch zweimal. */
+  async function send(path: string, body: string): Promise<Response> {
     const key = readKey();
-    const send = () =>
+    const request = () =>
       fetch(`${API}/${path}`, {
         method: "POST",
-        headers: {
-          "x-goog-api-key": key,
-          "content-type": "application/json",
-          "api-revision": "2026-05-20",
-        },
-        body: JSON.stringify(body),
+        headers: { "x-goog-api-key": key, "content-type": "application/json", "api-revision": "2026-05-20" },
+        body,
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-    let response = await send();
-    if (response.status === 429 || response.status === 503) {
-      await response.body?.cancel();
-      await new Promise((done) => setTimeout(done, 4000));
-      response = await send();
+    for (const wait of RETRY_MS) {
+      // Reißt die Verbindung ab, wirft fetch einen TypeError
+      const response = await request().catch((error: unknown) => {
+        if (error instanceof TypeError) return null;
+        throw error;
+      });
+      if (response && !TRANSIENT.includes(response.status)) return response;
+      await response?.body?.cancel();
+      // Mit Streuung, sonst fragen mehrere Varianten im selben Moment wieder an
+      await new Promise((done) => setTimeout(done, wait * (1 + Math.random() / 2)));
     }
+    return request();
+  }
+
+  async function post<T>(path: string, body: unknown): Promise<T> {
+    const response = await send(path, JSON.stringify(body));
     if (response.ok) return (await response.json()) as T;
     const message = errorMessage(await response.json().catch(() => null));
     const overloaded = response.status === 429 || response.status === 503;

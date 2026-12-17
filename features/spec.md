@@ -1,6 +1,6 @@
 # Magic Crop: Spezifikation
 
-Stand: 15.12.2026 · Status: umgesetzt, Vorabtest für das Ergänzen bestanden (Abschnitt 6) · Ergänzt [SPEC.md](../SPEC.md)
+Stand: 17.12.2026 · Status: umgesetzt, Vorabtest für das Ergänzen bestanden (Abschnitt 6) · Ergänzt [SPEC.md](../SPEC.md)
 
 ## 1. Ziel
 
@@ -44,6 +44,10 @@ Einstieg: Button „Zuschneiden“ auf jeder fertigen Kachel (auch beim freigege
 `sharp.extract` auf dem Original in voller Auflösung, ohne `forModel`. Kein Modell, kein Budget, keine Kontrolle. Ein vorhandener Hinweis (`review`) des Ausgangsbildes wird übernommen.
 
 ### Weg B: Rahmen ragt hinaus
+
+Ist das Ausgangsbild an allen offenen Seiten einfarbig, setzt der Server diese Farbe selbst fort, ohne Modell und ohne Kosten. Als einfarbig gilt ein
+8 px breiter Randstreifen, in dem 99,5 % der Pixel höchstens 7 von 255 vom Mittel abweichen. Freisteller auf Weiß liegen selbst mit Rauschen bei 6,5,
+die zwölf geprüften Bilder mit Kulisse ab 10,5. Transparenz wird vorher auf Weiß gelegt. In allen anderen Fällen:
 
 1. Der Server legt eine Fläche im Zielformat an und setzt den vorhandenen Bildteil an die richtige Stelle. Der Rest ist neutral grau. Lange Kante höchstens 2048 px.
 2. Das Modell bekommt das Produktfoto (falls vorhanden) und diese Fläche, mit dem Auftrag, nur das Graue fortzusetzen: gleiche Wand, gleiche Fläche, gleiches Licht, keine neuen Gegenstände.
@@ -102,6 +106,7 @@ Keine neue Abhängigkeit. Gesten laufen über Pointer Events.
 | Fall | Kosten in USD |
 |---|---|
 | Zuschneiden | 0 |
+| Einfarbigen Rand ergänzen | 0 |
 | Rand ergänzen | ca. 0,05, mit Korrektur ca. 0,11 |
 
 Bei 1K wird der ergänzte Rand hochgerechnet (etwa um das 1,35-Fache). Im Vorabtest fiel das nicht auf, es bleibt deshalb bei 1K. Alternative ist 2K für ca. 0,07 $.

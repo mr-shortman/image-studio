@@ -49,10 +49,12 @@ const shots = z
       text,
       jobId: id.optional(),
       index: z.number().int().min(0).optional(),
+      baseAssetId: id.optional(),
       variant: z
         .object({
           status: z.enum(["running", "done", "failed"]),
           step: z.enum(VARIANT_STEPS).optional(),
+          previewAssetId: id.optional(),
           error: z.enum(ERROR_CODES).optional(),
           result: result.optional(),
         })

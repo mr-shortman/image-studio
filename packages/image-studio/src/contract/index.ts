@@ -1,5 +1,5 @@
 /** Gemeinsamer Vertrag zwischen Komponente und Server. Keine Laufzeit-Abhängigkeiten. */
-export const CONTRACT_VERSION = 6;
+export const CONTRACT_VERSION = 7;
 
 export const ASPECT_RATIOS = ["1:1", "4:5", "3:4", "16:9"] as const;
 export type AspectRatio = (typeof ASPECT_RATIOS)[number];
@@ -19,8 +19,8 @@ export type Task = (typeof TASKS)[number];
  */
 export type CropFrame = { x: number; y: number; width: number; height: number };
 
-/** Vorschaugrößen, die der Server als WebP ausliefert. */
-export const PREVIEW_WIDTHS = [480, 1200] as const;
+/** Vorschaugrößen, die der Server als WebP ausliefert: Miniatur, Kachel und großes Bild. */
+export const PREVIEW_WIDTHS = [160, 480, 1200] as const;
 export type PreviewWidth = (typeof PREVIEW_WIDTHS)[number];
 
 export type Look = {
@@ -142,6 +142,8 @@ export type Variant = {
   text: string;
   status: "running" | "done" | "failed";
   step?: VariantStep;
+  /** Das Bild, das gerade geprüft oder korrigiert wird. Es lässt sich schon zeigen, kann aber noch ersetzt werden. */
+  previewAssetId?: string;
   error?: ErrorCode;
   result?: StudioResult;
 };

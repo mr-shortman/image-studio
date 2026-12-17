@@ -45,13 +45,15 @@ export function createSessionStore(options: {
   productId: string | null;
   /** Merkt sich pro Tab, welcher Durchlauf offen ist. */
   openKey: string;
+  /** Merkt sich im Browser Stimmung und Format für das nächste Produkt. */
+  settingsKey: string;
   /** Ohne gemerkten Durchlauf mit dem letzten weitermachen statt mit einem leeren. */
   resumeLatest: boolean;
   /** Format des ersten Durchlaufs. */
   aspectRatio?: AspectRatio;
   onError: (error: unknown) => StudioErrorCode;
 }) {
-  const { backend, productId, openKey, onError } = options;
+  const { backend, productId, openKey, settingsKey, onError } = options;
   const lifetime = new AbortController();
   const entries = new Map<string, Entry>();
   const following = new Set<string>();
@@ -202,12 +204,33 @@ export function createSessionStore(options: {
     }
   }
 
+  /** Was der nächste Durchlauf übernimmt, auch bei einem anderen Produkt. So wirken alle Bilder wie aus einem Shooting. */
+  const settingsOf = ({ lookId, backgroundAssetId, aspectRatio }: SessionState): Partial<SessionState> => ({
+    ...(lookId ? { lookId } : {}),
+    ...(backgroundAssetId ? { backgroundAssetId } : {}),
+    aspectRatio,
+  });
+  function rememberSettings(state: SessionState) {
+    try {
+      localStorage.setItem(settingsKey, JSON.stringify(settingsOf(state)));
+    } catch {
+      // Dann beginnt das nächste Produkt mit den Vorgaben
+    }
+  }
+  function lastSettings(): Partial<SessionState> {
+    const current = entries.get(openId);
+    if (current) return settingsOf(current.session.state);
+    try {
+      const saved = JSON.parse(localStorage.getItem(settingsKey) ?? "null") as SessionState | null;
+      if (saved) return settingsOf(saved);
+    } catch {
+      // siehe rememberSettings
+    }
+    return options.aspectRatio ? { aspectRatio: options.aspectRatio } : {};
+  }
+
   /** Beginnt einen neuen Durchlauf. Stimmung, eigener Hintergrund und Format kommen vom letzten. */
   function create(state: Partial<SessionState> = {}, open = true): string {
-    const { lookId, backgroundAssetId, aspectRatio } = entries.get(openId)?.session.state ?? {
-      ...EMPTY_STATE,
-      aspectRatio: options.aspectRatio ?? EMPTY_STATE.aspectRatio,
-    };
     const now = Date.now();
     const entry: Entry = {
       session: {
@@ -216,7 +239,7 @@ export function createSessionStore(options: {
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        state: { ...EMPTY_STATE, ...(lookId ? { lookId } : {}), ...(backgroundAssetId ? { backgroundAssetId } : {}), aspectRatio, ...state },
+        state: { ...EMPTY_STATE, ...lastSettings(), ...state },
       },
       savedAt: 0,
       dirty: false,
@@ -252,7 +275,9 @@ export function createSessionStore(options: {
       if (remembered && !entries.has(remembered)) await loadPage(true);
       if (lifetime.signal.aborted) return;
       const latest = options.resumeLatest ? snapshot.sessions.find((session) => session.archivedAt === null)?.id : undefined;
-      const id = remembered && entries.has(remembered) ? remembered : latest;
+      const last = remembered ? entries.get(remembered)?.session : undefined;
+      // Übernommen heißt fertig, dann geht es mit dem nächsten Bild los. Ohne Liste wäre das alte danach unerreichbar
+      const id = last && (options.resumeLatest || !last.state.takenOver) ? last.id : latest;
       if (id) {
         remember(id);
         emit();
@@ -286,7 +311,9 @@ export function createSessionStore(options: {
     /** Trägt neue Bilder ein. Wer an etwas Archiviertem weiterarbeitet, holt es damit zurück. */
     started(id: string, update: (state: SessionState) => SessionState) {
       const entry = entries.get(id);
-      if (entry) change(entry, { state: { ...update(entry.session.state), takenOver: false }, archivedAt: null }, "now");
+      if (!entry) return;
+      change(entry, { state: { ...update(entry.session.state), takenOver: false }, archivedAt: null }, "now");
+      rememberSettings(entry.session.state);
     },
     archive(id: string, archived: boolean) {
       const entry = entries.get(id);

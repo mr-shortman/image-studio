@@ -61,6 +61,8 @@ const de = {
   creatingTitle: "Dein Vorschlag entsteht",
   changingTitle: "Deine Änderung entsteht",
   creatingLead: "Das dauert etwa 25 Sekunden.",
+  /** Das Bild ist schon zu sehen, wird aber noch mit dem Foto verglichen. */
+  checkingLead: "Fast fertig. Vielleicht bessern wir noch etwas nach.",
   /** Wechseln sich ab, während ein Bild entsteht. Nur Aussagen, die immer stimmen. */
   waitingTips: [
     "Gleich kannst du in eigenen Worten sagen, was anders sein soll.",
@@ -125,6 +127,8 @@ const de = {
   createVariants: (n: number) => (n === 1 ? "1 Variante erstellen" : `${n} Varianten erstellen`),
   takeOver: (n: number) => (n === 1 ? "1 Bild übernehmen" : `${n} Bilder übernehmen`),
   pickFirst: "Wähle mindestens ein Bild",
+  /** Der Host hat nur noch Platz für so viele, siehe maxImages. */
+  pickFewer: (max: number) => (max === 1 ? "Wähle nur ein Bild" : `Wähle höchstens ${max} Bilder`),
 
   // Abschluss
   doneTitle: (n: number) => (n === 1 ? "Bild übernommen" : `${n} Bilder übernommen`),
@@ -221,6 +225,7 @@ const en: Strings = {
   creatingTitle: "Your proposal is on its way",
   changingTitle: "Your change is on its way",
   creatingLead: "This takes about 25 seconds.",
+  checkingLead: "Almost there. We may still touch something up.",
   waitingTips: [
     "In a moment you can say in your own words what should change.",
     "Every change becomes its own version. Nothing gets lost.",
@@ -281,6 +286,7 @@ const en: Strings = {
   createVariants: (n) => (n === 1 ? "Create 1 variant" : `Create ${n} variants`),
   takeOver: (n) => (n === 1 ? "Use 1 image" : `Use ${n} images`),
   pickFirst: "Select at least one image",
+  pickFewer: (max) => (max === 1 ? "Select only one image" : `Select at most ${max} images`),
   doneTitle: (n) => (n === 1 ? "Image added" : `${n} images added`),
   doneLead: "You can continue with the next product right away.",
   startOver: "Create a new image",

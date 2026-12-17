@@ -5,6 +5,7 @@
  * Weg B: Der Rahmen ragt hinaus. Der Server legt eine Fläche im Zielformat an (vorhandener Bildteil
  * an der richtigen Stelle, Rest neutral grau), das Modell schreibt nur das Graue fort, und darüber
  * kommt der originale Bildteil mit weichem Übergang. Außerhalb des Übergangs ist er unverändert.
+ * Ist der Rand des Originals einfarbig, genügt diese Farbe statt des Modells.
  */
 import sharp from "sharp";
 import { ratioOf, type CropFrame, type CropRatio } from "../contract/index.js";
@@ -28,6 +29,12 @@ const SEAM_SEGMENTS = 16;
  * Vorabtest vom 15.12.2026: passende Ränder 0,7 bis 4,6, der Rand einer anderen Stimmung ab 17,9.
  */
 export const TRANSITION_TOLERANCE = 12;
+/**
+ * So weit dürfen 99,5 % der Randpixel höchstens vom Mittel abweichen (0–255), damit der Rand als einfarbig gilt.
+ * Gemessen am 17.12.2026: Freisteller auf Weiß mit Rauschen bis 6,5, zwölf Bilder mit Kulisse ab 10,5.
+ */
+const PLAIN_TOLERANCE = 7;
+const PLAIN_OUTLIERS = 0.005;
 
 const NEUTRAL_GRAY = { r: 128, g: 128, b: 128 } as const;
 
@@ -112,19 +119,60 @@ export async function cropBytes(bytes: Uint8Array, plan: CropPlan): Promise<Buff
     .toBuffer();
 }
 
-/** Weg B, Schritt 1: Fläche im Zielformat, vorhandener Bildteil an der richtigen Stelle, Rest neutral grau. */
-export async function buildCanvas(bytes: Uint8Array, plan: CropPlan): Promise<Buffer> {
-  const part = await sharp(bytes, { limitInputPixels: MAX_PIXELS })
+/**
+ * Der originale Bildteil in Canvas-Größe, Transparenz auf Weiß gelegt wie in `forModel`. Sonst schiene das
+ * Füllgrau durch: Das Modell sähe keinen Rand, und die Naht würde gegen unsichtbare Farben gemessen.
+ */
+function originalPart(bytes: Uint8Array, plan: CropPlan) {
+  return sharp(bytes, { limitInputPixels: MAX_PIXELS })
     .rotate()
     .extract(plan.partSource)
     .resize(plan.part.width, plan.part.height, { fit: "fill" })
-    .png()
-    .toBuffer();
-  return sharp({
-    create: { width: plan.canvas.width, height: plan.canvas.height, channels: 3, background: NEUTRAL_GRAY },
-  })
-    .composite([{ input: part, left: plan.part.x, top: plan.part.y }])
-    .png()
+    .flatten({ background: "#ffffff" })
+    .toColourspace("srgb");
+}
+
+/**
+ * Weg B ohne Modell: Ist das Original an allen offenen Seiten einfarbig, etwa ein freigestelltes Produkt auf Weiß,
+ * setzt diese Farbe den Rand fort. Sonst null. Mit Modell blieb das Füllgrau dort vermutlich stehen: Am 16.12.2026
+ * scheiterte ein Auftrag in Produktion zweimal mit einer Abweichung von 127, so weit liegt Grau von Weiß entfernt.
+ */
+export async function extendPlain(bytes: Uint8Array, plan: CropPlan): Promise<Buffer | null> {
+  const color = plainEdge(await originalPart(bytes, plan).raw().toBuffer(), plan);
+  if (!color) return null;
+  const [r, g, b] = color;
+  const fill = await sharp({ create: { ...plan.canvas, channels: 3, background: { r, g, b } } }).png().toBuffer();
+  return (await composeExtended(fill, bytes, plan)).image;
+}
+
+/** Die gemeinsame Farbe aller offenen Ränder oder null, wenn sie nicht einfarbig sind. */
+function plainEdge(data: Uint8Array, { part: { width, height }, seams }: CropPlan): Color | null {
+  const edge: number[] = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const open =
+        (seams.left && x < SEAM_PX) ||
+        (seams.right && x >= width - SEAM_PX) ||
+        (seams.top && y < SEAM_PX) ||
+        (seams.bottom && y >= height - SEAM_PX);
+      if (open) edge.push((y * width + x) * 3);
+    }
+  }
+  const mean = [0, 1, 2].map((channel) => edge.reduce((sum, i) => sum + data[i + channel]!, 0) / edge.length) as Color;
+  const differs = (i: number) => mean.some((value, channel) => Math.abs(data[i + channel]! - value) > PLAIN_TOLERANCE);
+  return edge.filter(differs).length <= edge.length * PLAIN_OUTLIERS ? (mean.map(Math.round) as Color) : null;
+}
+
+/**
+ * Weg B, Schritt 1: Fläche im Zielformat, vorhandener Bildteil an der richtigen Stelle, Rest neutral grau. Als WebP wie
+ * alle Eingabebilder, aber verlustfrei: Schon quality 92 verschiebt satte Flächen, und die Naht misst gegen das Original.
+ */
+export async function buildCanvas(bytes: Uint8Array, plan: CropPlan): Promise<Buffer> {
+  const { width, height, x, y } = plan.part;
+  const part = await originalPart(bytes, plan).raw().toBuffer();
+  return sharp({ create: { ...plan.canvas, channels: 3, background: NEUTRAL_GRAY } })
+    .composite([{ input: part, raw: { width, height, channels: 3 }, left: x, top: y }])
+    .webp({ lossless: true, effort: 0 })
     .toBuffer();
 }
 
@@ -144,13 +192,7 @@ export async function composeExtended(
     .removeAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
-  const original = await sharp(source, { limitInputPixels: MAX_PIXELS })
-    .rotate()
-    .extract(plan.partSource)
-    .resize(part.width, part.height, { fit: "fill" })
-    .removeAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
+  const original = await originalPart(source, plan).raw().toBuffer({ resolveWithObject: true });
 
   const mask = transitionMask(plan);
   const rgba = Buffer.alloc(part.width * part.height * 4);
@@ -160,11 +202,8 @@ export async function composeExtended(
     rgba[i * 4 + 2] = original.data[i * 3 + 2]!;
     rgba[i * 4 + 3] = mask[i]!;
   }
-  const overlay = await sharp(rgba, { raw: { width: part.width, height: part.height, channels: 4 } })
-    .png()
-    .toBuffer();
-  const image = await sharp(answer.data, { raw: { width: canvas.width, height: canvas.height, channels: 3 } })
-    .composite([{ input: overlay, left: part.x, top: part.y }])
+  const image = await sharp(answer.data, { raw: { ...canvas, channels: 3 } })
+    .composite([{ input: rgba, raw: { width: part.width, height: part.height, channels: 4 }, left: part.x, top: part.y }])
     .png()
     .toBuffer();
 

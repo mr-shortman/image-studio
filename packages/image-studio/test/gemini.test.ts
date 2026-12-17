@@ -9,7 +9,10 @@ const answer = (status: number, body: unknown) => {
 };
 const input = { images: [Buffer.from("foto"), Buffer.from("kulisse")], prompt: "Kranz", aspectRatio: "4:5" } as const;
 const generate = () => gemini({ apiKey: "geheim" }).generate({ ...input, images: [...input.images] });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 it("schickt die Bilder in der Reihenfolge des Prompts und untersagt das Speichern", async () => {
   const mock = answer(200, { steps: [{ type: "model_output", content: [{ type: "image", data: "YmlsZA==" }] }] });
@@ -74,4 +77,28 @@ it("meldet Antworten ohne Bild als abgelehnt und andere Fehler ohne Schlüssel",
   // So antwortet die Interactions API auf einen ungültigen Schlüssel
   answer(400, [{ error: { message: "API key not valid" } }]);
   await expect(generate()).rejects.toMatchObject({ cause: { message: "Gemini 400: API key not valid" } });
+});
+
+it("versucht es bei Überlastung, Störung und abgerissener Verbindung noch zweimal", async () => {
+  vi.useFakeTimers();
+  const ok = () => Response.json({ steps: [{ type: "model_output", content: [{ type: "image", data: "YmlsZA==" }] }] });
+  const mock = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError("fetch failed"))
+    .mockResolvedValueOnce(Response.json({ error: { message: "Internal" } }, { status: 500 }))
+    .mockResolvedValueOnce(ok());
+  vi.stubGlobal("fetch", mock);
+  const image = generate();
+  await vi.runAllTimersAsync();
+  expect((await image).toString()).toBe("bild");
+  expect(mock).toHaveBeenCalledTimes(3);
+
+  // Danach ist Schluss, und ein Fehler in der Anfrage wird gar nicht erst wiederholt
+  for (const [status, code, calls] of [[503, "busy", 3], [500, "internal", 3], [400, "internal", 1]] as const) {
+    const failing = answer(status, { error: { message: "x" } });
+    const failed = expect(generate()).rejects.toMatchObject({ code });
+    await vi.runAllTimersAsync();
+    await failed;
+    expect(failing).toHaveBeenCalledTimes(calls);
+  }
 });

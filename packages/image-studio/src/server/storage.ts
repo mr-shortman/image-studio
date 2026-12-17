@@ -9,6 +9,8 @@ export interface StudioStorage {
   put(key: string, bytes: Uint8Array, contentType: string): Promise<void>;
   /** Schreibt nur, wenn der Schlüssel frei ist. Liefert false, wenn er schon existiert. Muss atomar sein. */
   putIfAbsent(key: string, bytes: Uint8Array, contentType: string): Promise<boolean>;
+  /** Mindestabstand zwischen zwei Schreibvorgängen unter demselben Schlüssel, falls der Speicher einen verlangt. */
+  writeIntervalMs?: number;
   /** Direkter Upload aus dem Browser, z. B. eine vorsignierte R2-URL. Ohne diese Methode nimmt der Handler den Upload an. */
   createUpload?(
     key: string,

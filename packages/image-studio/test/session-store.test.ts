@@ -25,12 +25,15 @@ afterEach(() => {
 
 type Follow = Parameters<typeof createSessionStore>[0]["follow"];
 
-async function open(options: { backend?: SessionBackend; follow?: Follow; resumeLatest?: boolean } = {}) {
+type Options = { backend?: SessionBackend; follow?: Follow; resumeLatest?: boolean; openKey?: string };
+
+async function open(options: Options = {}) {
   const store = createSessionStore({
     backend: options.backend ?? browserBackend("test:"),
     follow: options.follow ?? (() => new Promise(() => {})),
     productId: null,
-    openKey: "open",
+    openKey: options.openKey ?? "open",
+    settingsKey: "settings",
     resumeLatest: options.resumeLatest ?? false,
     onError: () => "internal",
   });
@@ -75,6 +78,30 @@ describe("Durchläufe im Browser", () => {
     again.store.open(id);
     again.store.started(id, (state) => ({ ...state, versions: [running] }));
     expect(again.store.get(id)!.archivedAt).toBeNull();
+  });
+
+  it("beginnt nach dem Übernehmen ein neues Bild, ohne Seitenleiste bleibt das letzte offen", async () => {
+    const { store, type, openId } = await open();
+    type("Tulpen");
+    const id = openId();
+    store.update(id, (state) => ({ ...state, takenOver: true }));
+    store.stop();
+
+    const again = await open();
+    expect(again.openId()).not.toBe(id);
+    expect(again.texts()).toEqual(["Tulpen"]);
+    again.store.stop();
+    expect((await open({ resumeLatest: true })).openId()).toBe(id);
+  });
+
+  it("übernimmt Stimmung und Format für das nächste Produkt", async () => {
+    const { store, openId } = await open();
+    const look = { lookId: "own", backgroundAssetId: "wand", aspectRatio: "4:5" } as const;
+    store.started(openId(), (state) => ({ ...state, ...look, text: "Tulpen", versions: [running] }));
+    store.stop();
+
+    const other = await open({ openKey: "anderes Produkt", backend: browserBackend("anderes:") });
+    expect(other.store.get(other.openId())!.state).toEqual({ ...EMPTY_STATE, ...look });
   });
 
   it("meldet im Hintergrund fertige Bilder, bis sie angesehen wurden", async () => {

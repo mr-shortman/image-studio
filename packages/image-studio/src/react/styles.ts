@@ -201,6 +201,10 @@ ${c("status")} {
   font-size: var(--_font-small); font-weight: var(--_control-weight); box-shadow: var(--_shadow);
 }
 :where(${c("stage")}, ${c("tile-frame")}) ${c("status")} { position: absolute; top: 50%; left: 50%; translate: -50% -50%; width: max-content; max-width: calc(100% - 16px); text-align: start; line-height: 1.25; }
+/* Wird das Bild nur noch geprüft, soll der Arbeitsstand es nicht verdecken. In der Kachel genügt dafür der Spinner */
+:where(${c("stage-checking")}, ${c("tile-checking")}) ${c("status")} { top: ${s(2)}; translate: -50% 0; }
+:where(${c("tile-checking")}) ${c("status")} { padding: ${s(2)}; }
+:where(${c("tile-checking")}) ${c("status-text")} { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 ${c("status-text")} { animation: is-rise .3s var(--_ease); }
 ${c("spinner")} { width: 16px; height: 16px; flex: none; border: 2px solid var(--_border); border-top-color: var(--_accent); border-radius: 50%; animation: is-spin .8s linear infinite; }
 ${c("button-spinner")} { position: absolute; inset: 0; margin: auto; border-color: color-mix(in oklab, var(--_text) 25%, transparent); border-top-color: var(--_text); animation: is-spin .8s linear infinite, is-appear .12s .15s backwards; }
@@ -263,11 +267,13 @@ ${c("tile")} { position: relative; display: grid; align-content: start; gap: ${s
 ${c("tile-label")} { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--_muted); line-height: 1.35; overflow-wrap: anywhere; transition: color .15s; }
 :where(${c("tile-selected")}) ${c("tile-label")} { color: var(--_text); }
 ${c("tile-warning")} { color: var(--_warning); font-size: var(--_font-smaller); line-height: 1.35; }
+${c("tile-fix")} { justify-self: start; min-height: calc(var(--_control-height) - 8px); padding: ${s(1)} ${s(3)}; font-size: var(--_font-smaller); white-space: normal; }
 ${c("tile-error")} { margin-top: ${s(-1)}; color: var(--_danger); font-size: var(--_font-smaller); line-height: 1.35; text-wrap: pretty; }
 ${c("tile-frame")} { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: var(--_ratio); border-radius: var(--_radius); overflow: hidden; background: var(--_ground); outline: 2px solid transparent; outline-offset: 0; transition: outline-color .15s, outline-offset .2s var(--_ease), border-color .15s, color .15s, scale .2s var(--_ease); }
 ${c("tile-frame")}:where(button:active) { scale: .985; }
 ${c("tile-frame")}:where(button:focus-visible) { outline-color: var(--_focus); outline-offset: 2px; }
-${c("tile-image")} { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: cover; }
+/* absolute: Liegt unter einem Zuschnitt sein Ausgangsbild in einem anderen Format, darf es die Kachel nicht aufdrücken */
+${c("tile-image")} { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 /* Fehlgeschlagen: Die ganze Kachel ist der Button, so passt die Beschriftung in jede Breite und jedes Format */
 ${c("tile-retry")} {
   grid-area: 1 / 1; z-index: 1; flex-direction: column; gap: ${s(1.5)}; width: 100%; height: 100%; padding: ${s(2)}; border: 0; border-radius: inherit;

@@ -3,6 +3,7 @@ export type { ImageStudioProps } from "./ImageStudio.js";
 export type { StudioTheme } from "./theme.js";
 export type { StudioClassNames, StudioSlot } from "./slots.js";
 export type { StudioText } from "./strings.js";
+export { germanFormal } from "./german-formal.js";
 
 // Eigene Komponenten innerhalb von <ImageStudio>
 export { defaultComponents } from "./components.js";

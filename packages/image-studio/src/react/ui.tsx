@@ -326,7 +326,13 @@ export function Dialog({ label, onClose, children }: DialogProps) {
     if (leaving) return;
     const element = dialog.current!;
     element.showModal();
-    return () => element.close(); // gibt den Fokus an den auslösenden Button zurück
+    // Escape schließt nur diesen Dialog, nicht zugleich einen des Hosts, in dem das Studio liegt
+    const keepEscape = (event: KeyboardEvent) => event.key === "Escape" && event.stopPropagation();
+    window.addEventListener("keydown", keepEscape, true);
+    return () => {
+      window.removeEventListener("keydown", keepEscape, true);
+      element.close(); // gibt den Fokus an den auslösenden Button zurück
+    };
   }, [leaving]);
   return (
     <dialog

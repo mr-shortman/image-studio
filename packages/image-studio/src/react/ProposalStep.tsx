@@ -1,18 +1,13 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
-import { isRunning, ratioOf, type Shot } from "../contract/index.js";
+import { baseOf, isRunning, ratioOf, type Shot } from "../contract/index.js";
 import { useSlot, useStudio, useStudioComponents } from "./context.js";
 import { preload, useSettled } from "./motion.js";
-import type { Studio } from "./useImageStudio.js";
 
 const TIP_MS = 6500;
 /** Länger als jedes Aufblenden in styles.ts. */
 const REVEAL_MS = 1000;
 /** Ab hier stimmt die angekündigte Dauer nicht mehr. */
 const LONG_WAIT_MS = 40_000;
-
-/** Das Bild, aus dem eine Version entstanden ist. */
-const previousResult = ({ state }: Studio, shot: Shot) =>
-  state.versions[state.versions.findIndex(({ id }) => id === shot.id) - 1]?.variant?.result;
 
 /** Die gezeigte Version. Eine fertige löst die vorige erst ab, wenn ihr Bild geladen ist. */
 function useShownVersion(): Shot | undefined {
@@ -32,7 +27,10 @@ export function ProposalStep() {
   const running = isRunning(current);
   const result = current.variant?.result;
   const heading = running
-    ? { title: previousResult(studio, current) ? text.changingTitle : text.creatingTitle, lead: text.creatingLead }
+    ? {
+        title: current.baseAssetId ? text.changingTitle : text.creatingTitle,
+        lead: current.variant?.previewAssetId ? text.checkingLead : text.creatingLead,
+      }
     : result
       ? { title: text.proposalTitle, lead: text.proposalLead }
       : { title: text.failedTitle, lead: text.errors[current.variant?.error ?? "internal"] };
@@ -104,7 +102,8 @@ export function ProposalStep() {
 
 /** fresh: gerade fertig geworden. Bleibt am Bild, sonst blendete es ein zweites Mal auf. */
 type Layer = { key: number; scene: Scene; fresh: boolean };
-type Scene = { src: string; alt: string; kind: "waiting" | "failed" | "result" | "photo" };
+/** checking: Das Bild ist schon da, wird aber noch geprüft oder korrigiert. */
+type Scene = { src: string; alt: string; kind: "waiting" | "checking" | "failed" | "result" | "photo" };
 
 /** Das Bild der gezeigten Version, umschaltbar auf das eigene Foto. Jedes neue Bild blendet über dem vorigen auf. */
 export function Stage() {
@@ -115,6 +114,7 @@ export function Stage() {
   const { photoAssetId } = state;
   const version = useShownVersion();
   const result = version?.variant?.result;
+  const base = version && baseOf(state, version);
   /** Die Version, bei der gerade das eigene Foto zu sehen ist. Eine andere beginnt wieder mit dem Ergebnis. */
   const [comparedId, setComparedId] = useState<string | null>(null);
   const comparing = result !== undefined && photoAssetId !== undefined && comparedId === version?.id;
@@ -130,19 +130,24 @@ export function Stage() {
     if (!version) return undefined;
     if (comparing) return { src: photoUrl!, alt: text.original, kind: "photo" };
     if (result) return { src: previewUrl(result.assetId, 1200), alt: version.text || text.approved, kind: "result" };
-    // Die leere Kulisse oder das letzte Bild steht schon da, das neue blendet darüber auf
-    const previous = previousResult(studio, version);
-    const src = previous ? previewUrl(previous.assetId, 1200) : studio.lookUrl(state.lookId!);
-    return { src, alt: "", kind: isRunning(version) ? "waiting" : "failed" };
+    const running = isRunning(version);
+    const early = running && version.variant?.previewAssetId;
+    if (early) return { src: previewUrl(early, 1200), alt: "", kind: "checking" };
+    // Die leere Kulisse oder das geänderte Bild steht schon da, das neue blendet darüber auf
+    const src = base ? previewUrl(base.assetId, 1200) : studio.lookUrl(state.lookId!);
+    return { src, alt: "", kind: running ? "waiting" : "failed" };
   })();
-  const scene = useSettled(target, comparing ? photoUrl : undefined);
+  const scene = useSettled(target, target?.kind === "photo" || target?.kind === "checking" ? target.src : undefined);
   const layers = useLayers(scene);
   if (!scene || !version) return null;
 
   const thumb = upload?.previewUrl ?? (photoAssetId && previewUrl(photoAssetId, 480));
   const waiting = scene.kind === "waiting";
+  const checking = scene.kind === "checking";
+  // Jede Version zeigt ihr eigenes Format, auch wenn in Schritt 1 inzwischen ein anderes gewählt ist
+  const ratio = ratioOf((result ?? base)?.recipe.aspectRatio ?? state.aspectRatio);
   return (
-    <div {...slot("stage", waiting && "working")} style={{ "--_ratio": ratioOf(state.aspectRatio) } as CSSProperties}>
+    <div {...slot("stage", waiting && "working", checking && "stage-checking")} style={{ "--_ratio": ratio } as CSSProperties}>
       {layers.map(({ key, fresh, scene: { src, alt, kind } }, i) => {
         const top = i === layers.length - 1;
         return (
@@ -178,7 +183,7 @@ export function Stage() {
             <span {...slot("compare-label")}>{text.original}</span>
           </span>
         ))}
-      {waiting && <Status>{upload || backgroundUpload ? text.uploading : text.working[version.variant?.step ?? "generating"]}</Status>}
+      {(waiting || checking) && <Status>{upload || backgroundUpload ? text.uploading : text.working[version.variant?.step ?? "generating"]}</Status>}
     </div>
   );
 }
@@ -195,7 +200,7 @@ function useLayers(scene: Scene | undefined): Layer[] {
   }, [top?.key]);
   if (!scene) return layers;
   if (top?.scene.src !== scene.src) {
-    const fresh = scene.kind === "result" && top?.scene.kind === "waiting";
+    const fresh = (scene.kind === "result" || scene.kind === "checking") && top?.scene.kind === "waiting";
     const next = [...(top ? [top] : []), { key: (top?.key ?? 0) + 1, scene, fresh }];
     setLayers(next);
     return next;
@@ -221,7 +226,7 @@ export function Waiting() {
   if (!current) return null;
   const tips = text.waitingTips;
   const tip = elapsed >= LONG_WAIT_MS ? text.waitingLong : tips[Math.floor(elapsed / TIP_MS) % tips.length];
-  const wish = previousResult(studio, current) && current.text;
+  const wish = current.baseAssetId && current.text;
   return (
     <div {...slot("wait")}>
       {wish && (
@@ -302,7 +307,7 @@ export function Versions() {
             onPointerEnter={() => void preload(previewUrl(shot.variant!.result!.assetId, 1200))}
             onClick={() => showVersion(shot.id)}
           >
-            <img {...slot("version-image")} src={previewUrl(shot.variant!.result!.assetId, 480)} alt="" />
+            <img {...slot("version-image")} src={previewUrl(shot.variant!.result!.assetId, 160)} alt="" />
           </button>
         ))}
       </div>

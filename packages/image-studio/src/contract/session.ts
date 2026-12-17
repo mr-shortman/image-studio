@@ -1,4 +1,4 @@
-import type { AspectRatio, CropFrame, CropRatio, ErrorCode, ImagesJob, Variant } from "./index.js";
+import type { AspectRatio, CropFrame, CropRatio, ErrorCode, ImagesJob, StudioResult, Variant } from "./index.js";
 
 export type Step = 1 | 2 | 3;
 
@@ -17,7 +17,9 @@ export type Shot = {
   text: string;
   jobId?: string;
   index?: number;
-  variant?: Pick<Variant, "status" | "step" | "error" | "result">;
+  /** Das Bild, aus dem dieses durch eine Änderung oder Korrektur entstand. Vorschläge und Varianten haben keines. */
+  baseAssetId?: string;
+  variant?: Pick<Variant, "status" | "step" | "previewAssetId" | "error" | "result">;
   /** Nur bei Zuschnitten: das Bild, das zugeschnitten wurde. */
   crop?: ShotCrop;
 };
@@ -84,6 +86,12 @@ export const isEmpty = (state: SessionState): boolean =>
 export const currentVersion = (state: SessionState): Shot | undefined =>
   state.versions.find((shot) => shot.id === state.currentId) ?? state.versions.at(-1);
 
+/** Das Bild, aus dem eine Version durch eine Änderung entstand. Ein Vorschlag hat keines. */
+export const baseOf = (state: SessionState, { baseAssetId }: Shot): StudioResult | undefined =>
+  baseAssetId === undefined
+    ? undefined
+    : state.versions.find((shot) => shot.variant?.result?.assetId === baseAssetId)?.variant?.result;
+
 export const runningJobs = (state: SessionState): string[] => [
   ...new Set([...state.versions, ...state.shots].flatMap((shot) => (isRunning(shot) && shot.jobId ? [shot.jobId] : []))),
 ];
@@ -119,17 +127,19 @@ function mapJob(state: SessionState, jobId: string, change: (shot: Shot) => Shot
 export function applyJob(state: SessionState, job: ImagesJob): SessionState {
   const next = mapJob(state, job.id, (shot) => {
     const variant = job.variants[shot.index ?? 0];
-    if (!variant || (variant.status === shot.variant?.status && variant.step === shot.variant.step)) return shot;
-    const { status, step, error, result } = variant;
-    return { ...shot, variant: { status, step, error, result } };
+    if (!variant) return shot;
+    const { status, step, previewAssetId, error, result } = variant;
+    const before = shot.variant;
+    if (status === before?.status && step === before.step && previewAssetId === before.previewAssetId) return shot;
+    return { ...shot, variant: { status, step, previewAssetId, error, result } };
   });
   if (next === state) return state;
   // Frisch fertige Varianten sind vorausgewählt, abwählen geht schneller als suchen.
-  // Fertiger Zuschnitt: das Ausgangsbild wird abgewählt, beide Auswahlen lassen sich ändern.
+  // Fertiger Zuschnitt, fertige Korrektur: das Ausgangsbild wird abgewählt, beide Auswahlen lassen sich ändern.
   const finished = next.shots.filter((shot, i) => shot.variant?.result && !state.shots[i]?.variant?.result);
   if (finished.length === 0) return next;
   const fresh = finished.map((shot) => shot.variant!.result!.assetId);
-  const dropped = finished.flatMap((shot) => (shot.crop ? [shot.crop.baseAssetId] : []));
+  const dropped = finished.map((shot) => shot.crop?.baseAssetId ?? shot.baseAssetId);
   const kept = next.selected.filter((assetId) => !dropped.includes(assetId));
   return { ...next, selected: [...new Set([...kept, ...fresh])] };
 }

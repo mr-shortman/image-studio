@@ -202,7 +202,7 @@ function Row({ session, onNavigate }: SidebarProps & { session: Session }) {
             <img
               key={image}
               {...slot("run-image")}
-              src={previewUrl(image, 480)}
+              src={previewUrl(image, 160)}
               alt=""
               loading="lazy"
               onError={(event) => (event.currentTarget.hidden = true)}

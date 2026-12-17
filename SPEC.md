@@ -1,6 +1,6 @@
 # Image Studio: Spezifikation
 
-Stand: 15.12.2026 · Status: läuft lokal mit Nano Banana 3 und Cloudflare R2
+Stand: 17.12.2026 · Status: läuft im florist-Dashboard für Plattform-Admins, mit Nano Banana 3 und Cloudflare R2
 
 ## 1. Ziel
 
@@ -26,16 +26,22 @@ Ein Wizard mit drei Schritten. Jeder Schritt stellt eine Frage und hat genau ein
 - Die Hauptaktion steht immer unten rechts und sagt, was passiert („4 Varianten erstellen“), auf Wunsch des Hosts mit Kosten.
 - Während ein Bild entsteht, steht die Kulisse schon da. Angezeigt wird der echte Arbeitsschritt, kein erfundener Prozentwert.
 - Jeder Klick wirkt sofort: Der nächste Schritt steht schon da, während der Server den Auftrag noch annimmt. Lehnt er ab, geht es mit Meldung zurück.
+- Der Browser rechnet Fotos vor dem Hochladen um: höchstens 2048 px, mehr nutzt das Modell nicht, und ohne Metadaten wie den Aufnahmeort. Aus
+  3,4 MB wurden im Test 0,8 MB. HEIC oder AVIF gehen, sofern der Browser sie lesen kann. Klappt das Umrechnen nicht, geht die Datei unverändert hoch.
 - „Vorschlag erstellen“ geht schon während des Hochladens. Der Upload zeigt den echten Fortschritt, mehrere Varianten die Zahl der fertigen Bilder.
-- Ein fertiges Bild löst die Vorlage erst ab, wenn es geladen ist. Es gibt nie eine leere Fläche dazwischen.
+- Ein neues Bild ist zu sehen, sobald es da ist, auch wenn die Kontrolle noch läuft. Wird korrigiert, bleibt es stehen, bis feststeht, welches besser ist.
+- Ein neues Bild löst die Vorlage erst ab, wenn es geladen ist. Es gibt nie eine leere Fläche dazwischen.
 - Wer im System weniger Bewegung eingestellt hat, bekommt alles ohne Animationen.
 - Erreichte Schritte sind anklickbar. Nach dem Neuladen geht es an derselben Stelle weiter, laufende Bilder inklusive.
 - Ein neues Foto beginnt einen neuen Durchlauf, sobald es zum alten schon Bilder gibt.
+- Änderungen und Varianten behalten das Format ihres Ausgangsbildes, auch wenn in Schritt 1 inzwischen ein anderes gewählt ist.
+- Stimmung, eigener Hintergrund und Format gelten auch für das nächste Produkt im selben Browser. So wirken alle Bilder wie aus einem Shooting.
+- Nach dem Übernehmen beginnt das nächste Öffnen mit einem neuen Durchlauf. Ohne Seitenleiste bleibt der letzte offen.
 - Fehlgeschlagene Bilder werden einzeln wiederholt.
 - Fertige Bilder lassen sich zuschneiden (Button auf jeder Kachel und in der Großansicht): sieben Formate, Ausschnitt per Ziehen, Mausrad, Pinch oder Regler.
-  Liegt der Rahmen im Bild, wird ohne Modell zugeschnitten und ist das kostenlos. Ragt er hinaus, schreibt das Modell nur die fehlenden Ränder fort
-  (gleiche Wand, gleiche Fläche, gleiches Licht, keine neuen Gegenstände); der originale Bildteil kommt mit weichem Übergang darüber und bleibt
-  außerhalb davon unverändert. Das Ergebnis erscheint als eigene Kachel, das Ausgangsbild bleibt erhalten.
+  Liegt der Rahmen im Bild oder ist der Rand einfarbig (etwa Weiß), geht das ohne Modell und ist kostenlos. Sonst schreibt das Modell nur die
+  fehlenden Ränder fort (gleiche Wand, gleiche Fläche, gleiches Licht, keine neuen Gegenstände); der originale Bildteil kommt mit weichem Übergang
+  darüber und bleibt außerhalb davon unverändert. Das Ergebnis erscheint als eigene Kachel, das Ausgangsbild bleibt erhalten.
 
 ### Seitenleiste
 
@@ -68,7 +74,8 @@ Die Regeln stehen in [prompts.ts](packages/image-studio/src/server/prompts.ts).
 ### Automatische Kontrolle
 
 Nach jedem Bild mit Foto vergleicht ein zweites Modell Foto und Ergebnis: Was ist hinzugekommen, was fehlt? Bei Befund wird **einmal** korrigiert,
-mit dem Grund im Auftrag. Bleibt etwas, erscheint das bessere der beiden Bilder mit Hinweis und dem Button „Korrigieren lassen“.
+mit dem Grund im Auftrag. Bleibt etwas, erscheint das bessere der beiden Bilder mit Hinweis und dem Button „Korrigieren lassen“. In Schritt 3 kommt
+die Korrektur als eigene Kachel dazu und löst das bemängelte Bild in der Auswahl ab.
 Hatte schon das Ausgangsbild einen Befund, wird nicht automatisch korrigiert: Der Nutzer kennt ihn, und jede Variante würde doppelt kosten. Der
 Hinweis bleibt. Fällt die Kontrolle aus, kommt das Bild trotzdem. Alle bisherigen Wünsche eines Bildes werden mitgegeben, damit sie nicht als Fehler gelten.
 
@@ -135,22 +142,26 @@ Direkt über die Gemini API, ohne Zwischenhändler und dessen Aufladegebühr.
 | Bild, 1K (1024 px) | `gemini-nano-banana-3` | ca. 0,05 |
 | Kontrolle | `gemini-3.8-flash` | ca. 0,003 (ab 1.1.2027 laut Preisliste doppelt) |
 | Ideen für Wünsche und Varianten | `gemini-3.5-flash-lite` | ca. 0,0006 je Anfrage, im Budget mit 0,001 gerechnet |
-| Zuschneiden (Rahmen im Bild) | kein Modell | 0 |
+| Zuschneiden (Rahmen im Bild oder einfarbiger Rand) | kein Modell | 0 |
 | Rand ergänzen | `gemini-nano-banana-3` | ca. 0,05, mit Korrektur ca. 0,11 |
 
 - Typisch pro Produkt: 1 Vorschlag, 1 Änderung, 4 Varianten = ca. 0,32 $. Eine automatische Korrektur kostet ein weiteres Bild.
-- Dauer: rund 25 Sekunden pro Bild, vier Varianten zusammen rund 37 Sekunden.
+- Dauer: rund 25 Sekunden pro Bild, vier Varianten zusammen rund 37 Sekunden. Zu sehen ist es schon vor der Kontrolle. Bevor es sie
+  gab, war ein Bild nach 14 Sekunden da.
+- Bei Überlastung, Störungen und abgerissener Verbindung versucht es der Server noch zweimal. Abgelehnte Aufrufe berechnet Google nicht, sie
+  zählen deshalb weder zum Tagesbudget noch zu den gemeldeten Kosten.
 - `store: false` verhindert, dass Google die Bildanfragen 55 Tage speichert. Für die Kontrolle (`generateContent`) ist die Speicherung noch zu klären.
 
 ## 5. Einbettung
 
-Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (25 KB gepackt) und `image-studio/server`. Verwendung siehe [README](README.md).
+Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (35 KB gepackt) und `image-studio/server`. Verwendung siehe [README](README.md).
 
 - Die Komponente rendert in einen Shadow Root. Host-CSS wirkt nicht hinein, nur Theme-Variablen, `::part()` und die Schrift.
 - Der Host kann die Oberfläche vollständig anpassen: Theme, Texte, Ablauf, einzelne Elemente, eigene Komponenten oder nur die Logik
   als Hook (`useImageStudio`). Mit `isolated={false}` entfällt der Shadow Root, damit Komponenten und Klassen der App wirken.
 - Namen der Elemente (`slots.ts`), Theme-Werte, Texte und austauschbare Komponenten sind öffentlich. Umbenennen bricht Hosts.
-- `onSelect` bekommt alle ausgewählten Bilder auf einmal. Der Host kopiert sie in seinen eigenen Speicher.
+- `onSelect` bekommt alle ausgewählten Bilder auf einmal. Der Host kopiert sie in seinen eigenen Speicher. Hat er nur begrenzt Platz, nennt er `maxImages`.
+- Geprüft mit React 18 und 19 und mit strenger CSP (`script-src`, `style-src` und `connect-src` nur `'self'`, `img-src` zusätzlich `blob:`).
 - Der Server ist ein Handler nach Web-Standard (`Request` → `Response`) und braucht Node, kein Edge. Gemessen: unter 0,5 GB RAM.
 - Module Federation scheidet aus: `nextjs-mf` läuft aus und unterstützt weder App Router noch Turbopack.
 
@@ -166,7 +177,7 @@ Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (25 KB gepackt) und `ima
 | GET | `/jobs/:id` | Stand aller Bilder eines Auftrags |
 | GET | `/sessions?product=&archived=1&after=` | Durchläufe, 50 pro Seite. Nur mit Datenbank |
 | PUT | `/sessions/:id` | Durchlauf speichern. Nur mit Datenbank |
-| GET | `/assets/:id?w=480` | Bild, optional als leichte WebP-Vorschau (480 oder 1200 px) |
+| GET | `/assets/:id?w=480` | Bild, optional als leichte WebP-Vorschau (160, 480 oder 1200 px) |
 
 - `authorize` ist Pflicht. Jeder Zugriff ist auf den Mandanten beschränkt.
 - Ohne HTTP: `as(user)` bietet dieselben Funktionen einzeln, z. B. für tRPC. `fetch` ist nur eine Hülle darum, mit `authorize: false` ist sie aus.
@@ -175,13 +186,17 @@ Ein npm-Paket mit zwei Einstiegen, `image-studio/react` (25 KB gepackt) und `ima
 - `onUsage` meldet je Bild Modellaufrufe, Tokens und geschätzte Kosten. Reines Zuschneiden und Ideen melden nichts.
 - Ideen laufen nie über `enqueue`, sondern im Prozess, der gefragt wird.
 - Der Idempotenzschlüssel ist die Job-ID, ein Doppelklick kostet nicht doppelt.
+- Vorschauen werden einmal berechnet und abgelegt. Zu neuen Bildern liegen sie schon bereit, wenn der Browser danach fragt.
+- R2 nimmt je Schlüssel einen Schreibvorgang pro Sekunde an und antwortet sonst mit 429. Zwischenstände eines Auftrags und Buchungen auf das
+  Budget werden deshalb zusammengefasst.
 - Kosten werden vor jedem Modellaufruf vom Tagesbudget abgezogen (Standard 5 $). Die Sperre gilt pro Serverprozess, bei mehreren Instanzen
   ist das Budget daher nur ungefähr.
 - Uploads: JPEG, PNG, WebP bis 25 MB, am Inhalt geprüft. Metadaten inkl. GPS gehen nicht an Google.
 - Durchläufe: `database` nach `StudioDatabase`, fertig dabei ist `postgresDatabase`. Ohne liegen sie im `localStorage`, getrennt nach Mandant.
 - Wird ein Bild fertig, trägt der Server es selbst in den Durchlauf ein. Was dabei verpasst wird, holt er beim nächsten Laden nach.
 - Ändern zwei Geräte denselben Durchlauf gleichzeitig, gilt die letzte Änderung. Abgeglichen wird, sobald der Tab wieder sichtbar ist.
-- Speicher: `r2Storage` (Bucket bleibt privat) oder `fileStorage` für die Entwicklung.
+- Speicher: `r2Storage` (Bucket bleibt privat) oder `fileStorage` für die Entwicklung. Eine vertauschte Account-ID lehnt `r2Storage` beim Start ab,
+  sonst stünde der geheime Schlüssel als Teil der Adresse in DNS-Anfragen und Logs.
 
 ## 7. Kennzeichnung und Recht
 
@@ -196,12 +211,12 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 ## 8. Offen
 
 - Eigenen Hintergrund mit dem echten Modell prüfen: volle Räume, Außenaufnahmen, Bilder ohne Wand
-- Ränder ergänzen bei 16:9 zu 9:16 und bei angeschnittenem Produkt mit dem echten Modell prüfen. Der übrige Vorabtest ist bestanden, siehe [features/spec.md](features/spec.md)
+- Ränder ergänzen bei 16:9 zu 9:16 mit dem echten Modell prüfen. Der übrige Vorabtest ist bestanden, siehe [features/spec.md](features/spec.md)
 - Mehr Rohfotos testen, möglichst mit dem fertigen Handbild desselben Produkts
 - IPTC-Kennzeichnung und WebP für die fertigen Bilder
 - Durchläufe löschen. Bisher lassen sie sich nur archivieren
-- Automatisches Löschen per Lifecycle-Regel am Bucket. Der direkte Upload zu R2 ist vom Server aus getestet, im Browser noch nicht
-- Browsertests ins Repo, Test mit React 18 und strenger CSP
+- Automatisches Löschen per Lifecycle-Regel am Bucket
+- Browsertests ins Repo
 
 ## 9. Entscheidungen
 
@@ -217,4 +232,6 @@ Keine Rechtsberatung, vor Livegang prüfen lassen.
 | 15.12.2026 | Eigener Hintergrund als weitere Stimmung mit der festen id `own` (Vertrag Version 5), nicht als eigener Schritt |
 | 15.12.2026 | Ideen für Varianten kommen passend zum Bild von einem kleinen Modell (Vertrag Version 6). Sie ändern nie die Kulisse, damit die Bilder eine Serie bleiben |
 | 16.12.2026 | Auch der besondere Wunsch bekommt Vorschläge passend zum Foto, über denselben Endpunkt `/ideas` mit `kind`. Nichts wird von selbst eingetragen |
+| 17.12.2026 | Das Bild ist schon während der Kontrolle zu sehen (Vertrag Version 7). Es kann danach noch einmal wechseln, ist dafür aber deutlich früher da |
+| 17.12.2026 | Einfarbige Ränder ergänzt der Server selbst. In Produktion scheiterte ein solcher Auftrag nach zwei bezahlten Versuchen, vermutlich ließ das Modell auf weißem Grund das Füllgrau stehen |
 | 15.12.2026 | Oberfläche in Stufen anpassbar statt fester Optik. Shadow Root bleibt Standard, ist aber abschaltbar, weil eigene Komponenten sonst ohne ihr CSS dastehen |

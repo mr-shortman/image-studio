@@ -41,6 +41,8 @@ export type StudioOptions = {
   defaultLook?: string;
   /** Angebotene Formate, das erste ist vorausgewählt. Bei nur einem entfällt die Auswahl. */
   aspectRatios?: readonly AspectRatio[];
+  /** So viele Bilder kann der Host noch aufnehmen. Sind mehr ausgewählt, lassen sie sich nicht übernehmen. */
+  maxImages?: number;
   /** Teile des Ablaufs abschalten. Standard: alles an. */
   features?: Partial<StudioFeatures>;
   /** Seitenleiste mit allen Durchläufen. false blendet sie aus, es geht dann mit dem letzten Durchlauf weiter. */
@@ -121,6 +123,10 @@ export type Studio = {
   editShot: (id: string, text: string) => void;
   removeShot: (id: string) => void;
   createShots: (shots: Shot[]) => Promise<boolean>;
+  /** Lässt ein bemängeltes Bild korrigieren, als eigenes Bild in state.shots. Zuschnitte gehen nicht, nur ihr Ausgangsbild. */
+  correctResult: (result: StudioResult) => Promise<boolean>;
+  /** Wiederholt eine fehlgeschlagene Korrektur. */
+  restartCorrection: (shot: Shot) => Promise<boolean>;
   /** Schneidet ein Bild zu, als eigenes Bild in state.shots. Ragt der Rahmen hinaus, ergänzt das Modell den Rand. */
   startCrop: (base: StudioResult, ratio: CropRatio, frame: CropFrame) => Promise<boolean>;
   /** Wiederholt einen fehlgeschlagenen Zuschnitt. */
@@ -128,6 +134,8 @@ export type Studio = {
   /** Alle fertigen Bilder und die davon ausgewählten. */
   results: StudioResult[];
   chosen: StudioResult[];
+  /** Höchstens so viele nimmt der Host an, undefined heißt beliebig viele. */
+  maxImages: number | undefined;
   toggle: (assetId: string) => void;
 
   /** Übergibt Bilder an onSelect, ohne Angabe die ausgewählten. */
@@ -169,7 +177,7 @@ export function useImageStudio(options: StudioOptions): Studio {
     aspectRatio: aspectRatios[0]!,
     onError: options.onError,
   });
-  const { patch, finish, pending, ...wizard } = useWizard({
+  const { patch, finish, pending, correct, ...wizard } = useWizard({
     api,
     config,
     store,
@@ -194,6 +202,10 @@ export function useImageStudio(options: StudioOptions): Studio {
     withoutPhoto: features.withoutPhoto && wizard.state.withoutPhoto,
   };
   const chosen = wizard.results.filter((result) => state.selected.includes(result.assetId));
+  const fixOf = ({ added, missing }: Review) =>
+    [added.length ? text.fixAdded(added.join(", ")) : "", missing.length ? text.fixMissing(missing.join(", ")) : ""]
+      .filter(Boolean)
+      .join(" ");
   const reachable = (target: Step) =>
     target === state.step ||
     (!pending &&
@@ -217,6 +229,7 @@ export function useImageStudio(options: StudioOptions): Studio {
     loadMoreSessions: async (archived) => store?.loadMore(archived),
     state,
     chosen,
+    maxImages: options.maxImages,
     steps: text.steps.slice(0, features.variants ? 3 : 2).map((label, i) => {
       const step = (i + 1) as Step;
       const status = step === state.step ? "current" : step < state.step ? "done" : "open";
@@ -242,12 +255,8 @@ export function useImageStudio(options: StudioOptions): Studio {
       ]
         .filter(Boolean)
         .join("; "),
-    fixReview: ({ added, missing }) =>
-      wizard.refine(
-        [added.length ? text.fixAdded(added.join(", ")) : "", missing.length ? text.fixMissing(missing.join(", ")) : ""]
-          .join(" ")
-          .trim(),
-      ),
+    fixReview: (review) => wizard.refine(fixOf(review)),
+    correctResult: (result) => (result.review ? correct(result, fixOf(result.review)) : Promise.resolve(false)),
     finish: (results = chosen) => finish(results),
     previewUrl: api.previewUrl,
     cost: (images) =>

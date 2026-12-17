@@ -46,6 +46,7 @@ export function useSessions(options: {
         follow: api.follow,
         productId,
         openKey: `image-studio:open:${JSON.stringify([api.id, productId])}`,
+        settingsKey: `image-studio:settings:${JSON.stringify([api.id, config.sessions.scope])}`,
         resumeLatest,
         aspectRatio: aspectRatio.current,
         onError: fail,

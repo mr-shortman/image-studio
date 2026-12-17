@@ -1,6 +1,6 @@
 {
   "name": "@kalendium/image-studio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Einbettbares Studio für Produktbilder (React-Komponente und Server-Handler)",
   "type": "module",
   "files": [
