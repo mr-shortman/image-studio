@@ -39,7 +39,8 @@ import { buildCanvas, composeExtended, cropBytes, extendPlain, planCrop, TRANSIT
 import type { StudioDatabase } from "./database.js";
 import { StudioError } from "./errors.js";
 import { checkImage, forModel, preview } from "./images.js";
-import type { GenerateInput, ImageModel, TokenUsage } from "./model.js";
+import { framingFlaws, type FramingFlaw } from "./framing.js";
+import type { GenerateInput, ImageModel, ProductBox, TokenUsage } from "./model.js";
 import { buildExtendPrompt, buildPrompt, type ReviewExtension } from "./prompts.js";
 import { sessionSchema } from "./session-schema.js";
 import type { StudioStorage } from "./storage.js";
@@ -177,7 +178,7 @@ type Setting = Pick<StudioResult["recipe"], "look" | "backgroundAssetId">;
 type ResultMeta = { origin: StudioResult["origin"]; review?: Review; setting?: Setting };
 
 /** Ein Versuch des Modells. assetId fehlt, solange das Bild noch nicht abgelegt ist. */
-type Candidate = { image: Buffer; assetId?: string; review?: Review };
+type Candidate = { image: Buffer; assetId?: string; review?: Review; box?: ProductBox };
 
 /** Meldet einen Zwischenstand. Gespeichert wird er nebenbei. */
 type Progress = (change: Pick<Variant, "step" | "previewAssetId">) => void;
@@ -549,13 +550,15 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   ): Promise<Candidate> {
     if (!sources.photo || !model.review) return { image };
     const assetId = randomUUID();
-    const [review] = await Promise.all([
+    const [outcome] = await Promise.all([
       reviewImage(sources, image, body, meter, extension),
       storeImage(tenant, assetId, image).then(() =>
         progress({ step: "checking", previewAssetId: variant.previewAssetId ?? assetId }),
       ),
     ]);
-    return { image, assetId, review };
+    if (!outcome) return { image, assetId };
+    const { box, added, missing } = outcome;
+    return { image, assetId, review: { added, missing }, ...(box ? { box } : {}) };
   }
 
   async function createImage(
@@ -568,15 +571,22 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
   ): Promise<StudioResult> {
     if (body.task === "crop") return createCrop(tenant, body, sources, variant, meter, progress);
     const { photo, base, setting, meta } = sources;
-    const attempt = async (rejected?: Review) => {
+    const ownBackground = setting.backgroundAssetId !== undefined;
+    // Nur der erste Vorschlag zeigt das ganze Produkt. Mittig nur in der Kulisse und ohne Wunsch wie „Platz rechts“
+    const flaws = ({ box }: Candidate) =>
+      body.task === "proposal" ? framingFlaws(box, { centred: !ownBackground && !variant.text }) : [];
+    // Den Ausschnitt sieht der Nutzer selbst, als Hinweis erscheint er nicht. Er entscheidet aber über die Korrektur
+    const score = (candidate: Candidate) => problems(candidate.review) + flaws(candidate).length;
+    const attempt = async (rejected?: Review, framing?: FramingFlaw[]) => {
       const image = await generate(tenant, meter, {
         images: photo ? [photo, base] : [base],
         prompt: buildPrompt({
           task: body.task,
           hasPhoto: photo !== undefined,
           text: variant.text,
-          ownBackground: setting.backgroundAssetId !== undefined,
+          ownBackground,
           rejected,
+          framing,
         }),
         aspectRatio: body.aspectRatio,
       });
@@ -586,14 +596,14 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
     let best = await attempt();
     // Was schon am Ausgangsbild bemängelt wurde, findet die Kontrolle in allem wieder, was daraus entsteht. Dann
     // kostete jede Variante doppelt. Der Nutzer kennt den Befund und entscheidet selbst, ob er ein weiteres Bild will
-    if (best.review && problems(best.review) > 0 && problems(meta?.review) === 0) {
+    if (score(best) > 0 && problems(meta?.review) === 0) {
       progress({ step: "correcting" });
       // Scheitert der zweite Versuch, ist das erste Bild mit Hinweis besser als gar keins
-      const second = await attempt(best.review).catch((error: unknown) => {
+      const second = await attempt(best.review, flaws(best)).catch((error: unknown) => {
         codeOf(error);
         return null;
       });
-      if (second && problems(second.review) < problems(best.review)) best = second;
+      if (second && score(second) < score(best)) best = second;
     }
 
     return storeResult(tenant, body, sources, {
@@ -731,6 +741,7 @@ export function createImageStudio(options: ImageStudioOptions): ImageStudioHandl
         wishes,
         locale: body.locale,
         extension,
+        locate: body.task === "proposal",
         onTokens: meter.add,
       });
     } catch (error) {

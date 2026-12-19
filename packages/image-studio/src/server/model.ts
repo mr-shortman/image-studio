@@ -30,7 +30,13 @@ export type ReviewInput = TokenReport & {
   locale: Locale;
   /** Nur bei "crop" mit ergänztem Rand: Zu prüfen sind dann allein die neuen Ränder. */
   extension?: ReviewExtension;
+  /** Die Kontrolle nennt zusätzlich, wo das Produkt im Bild steht. */
+  locate?: boolean;
 };
+/** Rahmen um das ganze Produkt, jeweils 0 bis 1 vom oberen bzw. linken Bildrand. */
+export type ProductBox = { top: number; left: number; bottom: number; right: number };
+/** Befund der Kontrolle, mit `locate` auch der Rahmen um das Produkt, sofern das Modell ihn erkennt. */
+export type ReviewOutcome = Review & { box?: ProductBox };
 export type IdeasInput = {
   /** Was gesucht ist: Wünsche für den ersten Vorschlag oder Varianten eines fertigen Bildes. */
   kind: IdeaKind;
@@ -55,7 +61,7 @@ export type ImageModel = {
    */
   generate(input: GenerateInput): Promise<Buffer>;
   /** Vergleicht das Ergebnis mit dem Foto. Ohne diese Methode entfällt die Kontrolle. */
-  review?(input: ReviewInput): Promise<Review>;
+  review?(input: ReviewInput): Promise<ReviewOutcome>;
   /** Schlägt Wünsche oder Varianten vor, die zum Bild passen. Ohne diese Methode gelten die festen Ideen aus den Texten. */
   ideas?(input: IdeasInput): Promise<string[]>;
   /** Kosten für einen Aufruf von `ideas`. */

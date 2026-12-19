@@ -17,6 +17,7 @@ import {
   type ImagesTask,
   type ImageUsage,
   type ReviewInput,
+  type ReviewOutcome,
   StudioError,
   type StudioStorage,
 } from "../src/server/index.js";
@@ -30,7 +31,7 @@ const picture = (color: string, width = 600, height = 400) =>
   sharp({ create: { width, height, channels: 3, background: color } }).png().toBuffer();
 
 /** Modell, das seine Aufrufe merkt und die Kontrolle nach Drehbuch beantwortet. */
-function fakeModel(reviews: Review[] = [], costPerImageUsd = 0) {
+function fakeModel(reviews: ReviewOutcome[] = [], costPerImageUsd = 0) {
   const generated: GenerateInput[] = [];
   const reviewed: ReviewInput[] = [];
   const model: ImageModel = {
@@ -257,6 +258,36 @@ describe("Ablauf", () => {
     expect(generated).toHaveLength(2);
     expect(generated[1]!.prompt).toContain('it contained "Kranzständer"');
     expect(job.variants[0]!.result!.review).toBeUndefined();
+  });
+
+  it("macht den ersten Vorschlag neu, wenn das Produkt oben abgeschnitten ist", async () => {
+    const cut = { ...CLEAN, box: { top: 0, left: 0.2, bottom: 0.95, right: 0.75 } };
+    const framed = { ...CLEAN, box: { top: 0.15, left: 0.25, bottom: 0.85, right: 0.75 } };
+    const { model, generated, reviewed } = fakeModel([cut, framed]);
+    const studio = setup({ model });
+    const job = await run(studio, { photoAssetId: await upload(studio, await picture("red")) });
+    expect(reviewed[0]!.locate).toBe(true);
+    expect(generated).toHaveLength(2);
+    expect(generated[0]!.prompt).toContain("regardless of how image 1 is framed");
+    expect(generated[1]!.prompt).toContain("cut off at the top edge");
+    expect(job.variants[0]!.result!.review).toBeUndefined();
+  });
+
+  it("verlangt die Mitte nur ohne Wunsch und prüft den Ausschnitt nur beim ersten Vorschlag", async () => {
+    const aside = { ...CLEAN, box: { top: 0.15, left: 0.05, bottom: 0.85, right: 0.45 } };
+    const { model, generated, reviewed } = fakeModel([aside, CLEAN, aside, aside]);
+    const studio = setup({ model });
+    const photoAssetId = await upload(studio, await picture("red"));
+    const base = (await run(studio, { photoAssetId })).variants[0]!.result!;
+    expect(generated[1]!.prompt).toContain("not in the horizontal middle");
+
+    await run(studio, { photoAssetId, texts: ["Viel freier Platz rechts"] });
+    expect(generated).toHaveLength(3);
+    expect(generated[2]!.prompt).toContain("takes precedence over the framing");
+
+    await run(studio, { photoAssetId, task: "variants", baseAssetId: base.assetId, texts: ["Nah"] });
+    expect(generated).toHaveLength(4);
+    expect(reviewed[3]!.locate).toBe(false);
   });
 
   it("zeigt das bessere Bild mit Hinweis, wenn auch die Korrektur bemängelt wird", async () => {

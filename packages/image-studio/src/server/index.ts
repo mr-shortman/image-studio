@@ -11,7 +11,7 @@ export type {
 export { sessionSchema } from "./session-schema.js";
 export { defaultLooks } from "./looks.js";
 export { demoModel } from "./model.js";
-export type { ExtendHint, GenerateInput, IdeasInput, ImageModel, ReviewInput, TokenUsage } from "./model.js";
+export type { ExtendHint, GenerateInput, IdeasInput, ImageModel, ProductBox, ReviewInput, ReviewOutcome, TokenUsage } from "./model.js";
 export type { CropSeams } from "./crop.js";
 export type { ReviewExtension } from "./prompts.js";
 export { gemini } from "./gemini.js";

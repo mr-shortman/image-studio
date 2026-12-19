@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import type { Locale, Review } from "../contract/index.js";
 import { StudioError } from "./errors.js";
-import type { GenerateInput, ImageModel, TokenUsage } from "./model.js";
+import type { GenerateInput, ImageModel, ProductBox, TokenUsage } from "./model.js";
 import { buildIdeasPrompt, buildReviewPrompt, buildWishesPrompt } from "./prompts.js";
 
 export type GeminiOptions = {
@@ -43,6 +43,18 @@ const REVIEW_SCHEMA = {
   },
   required: ["added", "missing"],
 };
+/** Mit Rahmen um das Produkt, in der Form, in der Gemini Rahmen gelernt hat: [ymin, xmin, ymax, xmax] von 0 bis 1000. */
+const LOCATE_SCHEMA = {
+  ...REVIEW_SCHEMA,
+  properties: { ...REVIEW_SCHEMA.properties, box_2d: { type: "array", items: { type: "integer" }, minItems: 4, maxItems: 4 } },
+};
+
+/** Ein unbrauchbarer Rahmen zählt wie keiner: Dann bleibt der Ausschnitt ungeprüft. */
+function toBox(box: unknown): ProductBox | undefined {
+  if (!Array.isArray(box) || box.length !== 4 || !box.every((value) => typeof value === "number")) return undefined;
+  const [top, left, bottom, right] = (box as number[]).map((value) => Math.min(1, Math.max(0, value / 1000)));
+  return top! < bottom! && left! < right! ? { top: top!, left: left!, bottom: bottom!, right: right! } : undefined;
+}
 
 const IDEAS_SCHEMA = { type: "array", items: { type: "string" } };
 /** Erst benennen, was zu sehen ist, dann wünschen. Sonst erfindet das kleine Modell Schleifen und Preisschilder. */
@@ -167,15 +179,18 @@ export function gemini(options: GeminiOptions): ImageModel {
       return Buffer.from(image.data, "base64");
     },
 
-    async review({ photo, result, background, wishes, locale, extension, onTokens }) {
+    async review({ photo, result, background, wishes, locale, extension, locate, onTokens }) {
       const images = [photo, result, ...(background ? [background] : [])];
       const prompt = buildReviewPrompt(wishes, LANGUAGES[locale], {
         extension,
         ownBackground: background !== undefined,
+        locate,
       });
       const parts = [...(await Promise.all(images.map(imagePart))), { text: prompt }];
-      const { added, missing } = await ask<Review>(reviewModel, parts, REVIEW_SCHEMA, 0, onTokens);
-      return { added, missing };
+      const schema = locate ? LOCATE_SCHEMA : REVIEW_SCHEMA;
+      const { added, missing, box_2d } = await ask<Review & { box_2d?: unknown }>(reviewModel, parts, schema, 0, onTokens);
+      const box = locate ? toBox(box_2d) : undefined;
+      return { added, missing, ...(box ? { box } : {}) };
     },
 
     async ideas({ kind, image, wishes, count, locale }) {

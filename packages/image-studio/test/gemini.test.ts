@@ -45,6 +45,21 @@ it("zeigt der Kontrolle den eigenen Hintergrund als drittes Bild", async () => {
   expect(usual[2].text).not.toContain("Image 3");
 });
 
+it("fragt beim ersten Vorschlag nach dem Rahmen um das Produkt", async () => {
+  const text = '{"added":[],"missing":[],"box_2d":[0,200,950,750]}';
+  const mock = answer(200, { candidates: [{ content: { parts: [{ text }] } }] });
+  const image = await sharp({ create: { width: 10, height: 10, channels: 3, background: "red" } }).png().toBuffer();
+  const common = { photo: image, result: image, wishes: [] as string[], locale: "de" as const };
+  const located = await gemini({ apiKey: "k" }).review!({ ...common, locate: true });
+  expect(located).toEqual({ added: [], missing: [], box: { top: 0, left: 0.2, bottom: 0.95, right: 0.75 } });
+  const plain = await gemini({ apiKey: "k" }).review!(common);
+  expect(plain.box).toBeUndefined();
+  const [withBox, without] = mock.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+  expect(withBox.generationConfig.responseSchema.properties.box_2d).toBeDefined();
+  expect(without.generationConfig.responseSchema.properties.box_2d).toBeUndefined();
+  expect(without.contents[0].parts.at(-1).text).not.toContain("box_2d");
+});
+
 it("lässt sich Ideen von einem kleinen Modell in der Sprache des Nutzers geben", async () => {
   const mock = answer(200, { candidates: [{ content: { parts: [{ text: '["Nah an die Rosen"]' }] } }] });
   const image = await sharp({ create: { width: 10, height: 10, channels: 3, background: "red" } }).png().toBuffer();

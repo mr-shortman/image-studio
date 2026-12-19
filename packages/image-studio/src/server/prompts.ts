@@ -1,7 +1,16 @@
 import type { Review, Task } from "../contract/index.js";
 import type { CropSeams } from "./crop.js";
+import type { FramingFlaw } from "./framing.js";
 
-type PromptInput = { task: Task; hasPhoto: boolean; text: string; ownBackground?: boolean; rejected?: Review };
+type PromptInput = {
+  task: Task;
+  hasPhoto: boolean;
+  text: string;
+  ownBackground?: boolean;
+  rejected?: Review;
+  /** Was am Ausschnitt des vorigen Versuchs nicht stimmte. */
+  framing?: FramingFlaw[];
+};
 type ExtendInput = { hasPhoto: boolean; seams: CropSeams; rejected?: Review; seam?: boolean };
 /** Angaben zur Kontrolle eines ergänzten Bildes: neue Ränder und bereits bekannte Befunde. */
 export type ReviewExtension = { seams: CropSeams; known: string[] };
@@ -16,21 +25,36 @@ Leave out everything in image 1 that does not belong to the product, such as fur
 Never invent anything that image 1 does not show. In particular no stand, easel, tripod, wire, hook, frame, vase, pot or other support, not even partly hidden behind the product or visible through an opening.
 The product rests directly on the surface by itself. A wreath or heart stands upright on its lower edge and leans slightly back against the wall; through the opening of a wreath only the plain wall is visible. A wreath with candles lies flat on the surface. A bouquet without a vase in image 1 lies on the surface.`;
 
+/**
+ * Das Bildmodell übernahm oft den Ausschnitt des Handyfotos: Produkt am Rand und oben abgeschnitten (19.12.2026).
+ * „Drei Viertel des Bildes“ verstand es bei hohen Produkten als ganze Bildhöhe.
+ */
+const FRAMING = `Frame the photo anew like a catalogue photo, regardless of how image 1 is framed or cropped. The complete product is in the picture and nothing of it touches or is cut off by an edge of the picture: free wall is visible above its highest point and free space on both sides. The product's height takes up about 70 percent of the picture height at most, and its width about 70 percent of the picture width at most.`;
+
 const PHOTO_STYLE = `Photorealistic professional shop photo, neutral white balance on the product, soft realistic contact shadow. No people, no added text.`;
 
 /** Anders als eine Kulisse ist ein eigener Hintergrund selten leer und hat nicht immer eine Wand. */
 const OWN_BACKGROUND_RULES = `The shop owner chose the background in image 2. Objects that belong to it are not part of the product and do not count as invented; unless requested otherwise, they stay as they are. If there is no wall the product could lean against, it lies flat on the surface.`;
 
-export function buildPrompt({ task, hasPhoto, text, ownBackground = false, rejected }: PromptInput): string {
+export function buildPrompt({ task, hasPhoto, text, ownBackground = false, rejected, framing }: PromptInput): string {
   const parts = hasPhoto ? withPhoto(task, text, ownBackground) : withoutPhoto(task, text, ownBackground);
-  return [...parts, ...rejection(rejected)].join("\n\n");
+  return [...parts, ...rejection(rejected, framing)].join("\n\n");
 }
 
+const FRAMING_PROBLEMS: Record<FramingFlaw, string> = {
+  top: "the product was cut off at the top edge of the picture",
+  bottom: "the product was cut off at the bottom edge of the picture",
+  left: "the product was cut off at the left edge of the picture",
+  right: "the product was cut off at the right edge of the picture",
+  "off-centre": "the product was not in the horizontal middle of the picture",
+};
+
 /** Was der erste Versuch falsch gemacht hat. Ohne Befund entfällt der Absatz. */
-function rejection(rejected: Review | undefined): string[] {
+function rejection(rejected: Review | undefined, framing: FramingFlaw[] = []): string[] {
   const problems = [
     ...(rejected?.added ?? []).map((item) => `it contained "${item}", which must not be there`),
     ...(rejected?.missing ?? []).map((item) => `"${item}" was missing or replaced`),
+    ...framing.map((flaw) => FRAMING_PROBLEMS[flaw]),
   ];
   return problems.length > 0 ? [`A previous attempt was rejected: ${problems.join("; ")}. Avoid this.`] : [];
 }
@@ -45,12 +69,14 @@ function withPhoto(task: Task, text: string, ownBackground: boolean): string[] {
       return [
         ownBackground
           ? `Image 1 is a casual phone photo of a florist's product. Image 2 is the background the shop owner chose for it.
-Re-photograph the product from image 1 at the place shown in image 2. The place stays recognisable: same surroundings, same surface, same colours, same light direction and mood. Put the product on a free surface there, at a believable size and lit like everything around it. Show the whole product as the clear subject, filling about two thirds of the frame; move the camera closer if the background shows a large area.`
+Re-photograph the product from image 1 at the place shown in image 2. The place stays recognisable: same surroundings, same surface, same colours, same light direction and mood. Put the product on a free surface there, at a believable size and lit like everything around it. Show the whole product as the clear subject; move the camera closer if the background shows a large area.
+${FRAMING}`
           : `Image 1 is a casual phone photo of a florist's product. Image 2 is an empty photo set.
-Re-photograph the product from image 1 in the set of image 2: same wall, same surface, same light direction and mood. Show the whole product centred, filling about three quarters of the frame, camera at eye level or slightly above.`,
+Re-photograph the product from image 1 in the set of image 2: same wall, same surface, same light direction and mood. Camera at eye level or slightly above.
+${FRAMING} The product stands in the horizontal middle of the picture, with equally much free space to its left and right.`,
         rules,
         PHOTO_STYLE,
-        ...(text ? [`Additional wish of the shop owner: ${text}`] : []),
+        ...(text ? [`Additional wish of the shop owner, it takes precedence over the framing above: ${text}`] : []),
       ];
     case "refine":
       return [
@@ -81,9 +107,9 @@ function withoutPhoto(task: Task, text: string, ownBackground: boolean): string[
     case "proposal":
       return [
         ownBackground
-          ? `The image shows the background a florist chose. Take a photo for the florist's shop at this place: same surroundings, same surface, same colours, same light. The subject rests on a free surface at a believable size and is clearly the main thing in the photo.
+          ? `The image shows the background a florist chose. Take a photo for the florist's shop at this place: same surroundings, same surface, same colours, same light. The subject rests on a free surface at a believable size and is clearly the main thing in the photo. The complete subject is in the picture, with free space above and beside it.
 Subject: ${text}`
-          : `The image shows an empty photo set. Take a photo for a florist's shop in this set: same wall, same surface, same light.
+          : `The image shows an empty photo set. Take a photo for a florist's shop in this set: same wall, same surface, same light. The complete subject stands in the horizontal middle of the picture, with free wall above it and free space on both sides.
 Subject: ${text}`,
         PHOTO_STYLE,
       ];
@@ -120,7 +146,7 @@ Continue only the grey area of image 1: the same wall, the same surface, the sam
 export function buildReviewPrompt(
   wishes: string[],
   language: string,
-  { extension, ownBackground }: { extension?: ReviewExtension; ownBackground?: boolean } = {},
+  { extension, ownBackground, locate }: { extension?: ReviewExtension; ownBackground?: boolean; locate?: boolean } = {},
 ): string {
   return `Image 1 is the customer's original phone photo of a florist product. Image 2 is an AI-made shop photo of the same product.
 Find serious mistakes in image 2 that a shop owner would reject. Report only what you clearly see:
@@ -143,7 +169,11 @@ Ignore changes of camera angle, light, background, small leaves and tiny filler 
         }`
       : ""
   }
-Describe each finding in two to four words in ${language}.`;
+Describe each finding in two to four words in ${language}.${
+    locate
+      ? `\nAlso give "box_2d": the bounding box of the whole product in image 2, including all branches, ribbons and decorations, as [ymin, xmin, ymax, xmax] scaled to 0–1000.`
+      : ""
+  }`;
 }
 
 const IDEA_EXAMPLES = {
